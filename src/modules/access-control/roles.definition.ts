@@ -27,6 +27,14 @@ export const ROLES = [
     code: 'warehouse', name: 'Bodeguero', scope: 'tenant',
     permissions: ['inventory:access', 'products:read', 'stock:read', 'stock:update'],
   },
+  {
+  code: 'team_lead', name: 'Líder de equipo', scope: 'tenant',
+  description: 'Gestiona usuarios con permisos iguales o menores a los suyos',
+  permissions: [
+    'users:read', 'users:create', 'users:update', 'users:assign-role',
+    'sales:access', 'products:read', 'invoices:read', 'invoices:create',
+  ],
+},
 ] as const satisfies readonly RoleDef[];
 
 /*

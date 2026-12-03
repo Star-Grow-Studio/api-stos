@@ -7,8 +7,6 @@ import { SLUG_REGEX } from './constants';
 
 export class InitialAdminDto {
   @IsEmail() @MaxLength(320) email!: string;
-  @IsString() @MinLength(1) @MaxLength(120) firstName!: string;
-  @IsString() @MinLength(1) @MaxLength(120) lastName!: string;
 }
 
 export class CreateTenantDto {

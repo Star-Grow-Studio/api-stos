@@ -11,7 +11,7 @@ import { MailService } from '../mail/mail.service';
 import { UsersService } from '../users/users.service';
 import { AuthService } from './auth.service';
 import { ChangePasswordDto, ResetPasswordDto } from './password.dto';
-import { assertPasswordPolicy, checkPasswordPolicy } from './password-policy';
+import { assertPasswordPolicy, checkPasswordPolicy } from '../../common/security/password-policy';
 
 const MAX_ATTEMPTS = 5;
 const RESEND_COOLDOWN_SECONDS = 60;

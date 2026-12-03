@@ -4,6 +4,7 @@ import {
   IsIn,
   IsInt,
   IsString,
+  IsUrl,
   Max,
   Min,
   MinLength,
@@ -44,6 +45,8 @@ class EnvironmentVariables {
 
   @IsString() @MinLength(32) OTP_SECRET!: string;
   @IsInt() @Min(1) @Max(60) OTP_TTL_MINUTES: number = 10;
+  @IsUrl({ require_tld: false }) APP_URL: string = 'http://localhost:4200';
+  @IsInt() @Min(1) @Max(30) INVITATION_TTL_DAYS: number = 7;
 }
 
 export function validateEnv(config: Record<string, unknown>) {

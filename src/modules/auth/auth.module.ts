@@ -14,6 +14,8 @@ import { MailModule } from '../mail/mail.module';
 import { AuditModule } from '../audit/audit.module';
 import { PasswordService } from './password.service';
 import { CleanupService } from './cleanup.service';
+import { MembersModule } from '../members/members.module';
+import { InvitationsAuthController } from './invitations-auth.controller';
 
 @Module({
   imports: [
@@ -32,9 +34,10 @@ import { CleanupService } from './cleanup.service';
     UsersModule,
     TenantsModule,
     MailModule,
-    AuditModule
+    AuditModule,
+    MembersModule
   ],
-  controllers: [AuthController, PasswordController],
+  controllers: [AuthController, PasswordController, InvitationsAuthController],
   providers: [AuthService, JwtStrategy, PasswordService, CleanupService],
 })
 export class AuthModule {}

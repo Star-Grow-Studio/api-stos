@@ -7,9 +7,10 @@ import { TenantUserEntity } from './entities/tenant-user.entity';
 import { PlatformTenantsController } from './platform-tenants.controller';
 import { TenantsAdminService } from './tenants-admin.service';
 import { TenantsService } from './tenants.service';
+import { MembersModule } from '../members/members.module';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([TenantEntity, TenantUserEntity]), AuditModule, AccessControlModule],
+  imports: [TypeOrmModule.forFeature([TenantEntity, TenantUserEntity]), AuditModule, AccessControlModule, MembersModule],
   controllers: [PlatformTenantsController],
   providers: [TenantsService, TenantsAdminService],
   exports: [TenantsService],

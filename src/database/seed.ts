@@ -65,6 +65,7 @@ async function main() {
     await member(await user('admin@demo.local', 'Admin'), 'tenant_admin');
     await member(await user('seller@demo.local', 'Vendedor'), 'seller');
     await member(await user('warehouse@demo.local', 'Bodeguero'), 'warehouse');
+    await member(await user('lead@demo.local', 'Lider'), 'team_lead');
   });
 
   console.log(`Seed listo. Contraseña de todos: ${DEV_PASSWORD}`);

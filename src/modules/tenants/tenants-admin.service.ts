@@ -1,8 +1,6 @@
 import {
   BadRequestException, ConflictException, Injectable, InternalServerErrorException, NotFoundException,
 } from '@nestjs/common';
-import * as argon2 from 'argon2';
-import { randomBytes } from 'crypto';
 import { DataSource } from 'typeorm';
 import { AuthUser } from '../../common/auth/auth-user';
 import { escapeLike, isUniqueViolation, WhereBuilder } from '../../common/db-utils';
@@ -10,6 +8,7 @@ import { AccessService } from '../access-control/access.service';
 import { AuditService } from '../audit/audit.service';
 import { RESERVED_SLUGS, STATUS_TRANSITIONS, TenantStatus } from './constants';
 import { CreateTenantDto, ListTenantsDto } from './dto';
+import { InvitationsService } from '../members/invitations.service';
 
 const STATUS_ACTIONS: Record<TenantStatus, string> = {
   suspended: 'tenant.suspended',
@@ -23,6 +22,7 @@ export class TenantsAdminService {
     private readonly dataSource: DataSource,
     private readonly access: AccessService,
     private readonly audit: AuditService,
+    private readonly invitations: InvitationsService
   ) {}
 
   // ---------- lectura ----------
@@ -67,7 +67,7 @@ export class TenantsAdminService {
     );
     if (!tenant) throw new NotFoundException('Tenant no encontrado');
 
-    const [modules, admins] = await Promise.all([
+    const [modules, admins, adminInvitations] = await Promise.all([
       this.dataSource.query(
         `SELECT m.code FROM plan_modules pm JOIN modules m ON m.id = pm.module_id
           WHERE pm.plan_id = $1 ORDER BY m.code`,
@@ -83,82 +83,63 @@ export class TenantsAdminService {
           ORDER BY u.email`,
         [id],
       ),
+      this.dataSource.query(
+        `SELECT i.id, i.email, i.expires_at AS "expiresAt", (i.expires_at <= now()) AS expired
+          FROM invitations i JOIN roles r ON r.id = i.role_id
+          WHERE i.tenant_id = $1 AND r.code = 'tenant_admin'
+            AND i.accepted_at IS NULL AND i.revoked_at IS NULL
+          ORDER BY i.created_at DESC`,
+        [id],
+      ),
     ]);
-    return { ...tenant, modules: modules.map((m: { code: string }) => m.code), admins };
+    return { ...tenant, modules: modules.map((m: { code: string }) => m.code), admins, adminInvitations };
   }
 
   // ---------- escritura ----------
 
   async create(dto: CreateTenantDto, actor: AuthUser, ip: string | null) {
-    if (RESERVED_SLUGS.has(dto.slug)) throw new BadRequestException('Ese slug está reservado');
+  if (RESERVED_SLUGS.has(dto.slug)) throw new BadRequestException('Ese slug está reservado');
 
-    try {
-      const result = await this.dataSource.transaction(async (tx) => {
-        const [plan] = await tx.query(`SELECT is_active AS "isActive" FROM plans WHERE id = $1`, [dto.planId]);
-        if (!plan || !plan.isActive) throw new BadRequestException('Plan inexistente o inactivo');
+  try {
+    const result = await this.dataSource.transaction(async (tx) => {
+      const [plan] = await tx.query(`SELECT is_active AS "isActive" FROM plans WHERE id = $1`, [dto.planId]);
+      if (!plan || !plan.isActive) throw new BadRequestException('Plan inexistente o inactivo');
 
-        const [role] = await tx.query(`SELECT id FROM roles WHERE code = 'tenant_admin' AND is_active`);
-        if (!role) throw new InternalServerErrorException('El rol tenant_admin no está sincronizado');
+      const [role] = await tx.query(`SELECT id FROM roles WHERE code = 'tenant_admin' AND is_active`);
+      if (!role) throw new InternalServerErrorException('El rol tenant_admin no está sincronizado');
 
-        const [tenant] = await tx.query(
-          `INSERT INTO tenants (name, slug, plan_id) VALUES ($1, $2, $3) RETURNING id`,
-          [dto.name.trim(), dto.slug, dto.planId],
-        );
-        await tx.query(`INSERT INTO tenant_settings (tenant_id) VALUES ($1)`, [tenant.id]);
+      const [tenant] = await tx.query(
+        `INSERT INTO tenants (name, slug, plan_id) VALUES ($1, $2, $3) RETURNING id`,
+        [dto.name.trim(), dto.slug, dto.planId],
+      );
+      await tx.query(`INSERT INTO tenant_settings (tenant_id) VALUES ($1)`, [tenant.id]);
 
-        // Administrador inicial: usuario existente o nuevo con contraseña temporal
-        const email = dto.admin.email.trim();
-        const [existing] = await tx.query(`SELECT id, status FROM users WHERE email = $1`, [email]);
-
-        let userId: string;
-        let temporaryPassword: string | undefined;
-        if (existing) {
-          if (existing.status !== 'active') {
-            throw new ConflictException('El usuario existe pero no está activo');
-          }
-          userId = existing.id; // no se toca su contraseña
-        } else {
-          temporaryPassword = randomBytes(12).toString('base64url');
-          const [user] = await tx.query(
-            `INSERT INTO users (email, password_hash, first_name, last_name, must_change_password)
-             VALUES ($1, $2, $3, $4, true) RETURNING id`,
-            [email, await argon2.hash(temporaryPassword), dto.admin.firstName.trim(), dto.admin.lastName.trim()],
-          );
-          userId = user.id;
-        }
-
-        await tx.query(
-          `INSERT INTO tenant_users (tenant_id, user_id, role_id, status) VALUES ($1, $2, $3, 'active')`,
-          [tenant.id, userId, role.id],
-        );
-
-        await this.audit.log({
-          action: 'tenant.created', actorId: actor.userId, tenantId: tenant.id,
-          entityType: 'tenant', entityId: tenant.id, ip,
-          // Nunca se registra la contraseña temporal
-          metadata: { slug: dto.slug, planId: dto.planId, adminUserId: userId, adminCreated: !existing },
-        }, tx);
-
-        return { tenantId: tenant.id as string, userId, email, created: !existing, temporaryPassword };
+      const invitation = await this.invitations.create(tx, {
+        tenantId: tenant.id, email: dto.admin.email, roleId: role.id, invitedBy: actor.userId,
       });
 
-      const tenant = await this.get(result.tenantId);
-      return {
-        tenant,
-        admin: {
-          userId: result.userId,
-          email: result.email,
-          created: result.created,
-          // Solo aparece aquí, una vez. Medida temporal hasta tener invitaciones por correo.
-          ...(result.temporaryPassword ? { temporaryPassword: result.temporaryPassword } : {}),
-        },
-      };
-    } catch (e) {
-      if (isUniqueViolation(e, 'slug')) throw new ConflictException('Ese slug ya está en uso');
-      if (isUniqueViolation(e, 'email')) throw new ConflictException('El email se registró en paralelo; reintenta');
-      throw e;
-    }
+      await this.audit.log({
+        action: 'tenant.created', actorId: actor.userId, tenantId: tenant.id,
+        entityType: 'tenant', entityId: tenant.id, ip,
+        metadata: { slug: dto.slug, planId: dto.planId, adminInvitationId: invitation.id },
+      }, tx);
+
+      return { tenantId: tenant.id as string, invitation };
+    });
+
+    const emailSent = await this.invitations.deliver(result.invitation.id, result.invitation.token);
+    return {
+      tenant: await this.get(result.tenantId),
+      adminInvitation: {
+        id: result.invitation.id, email: result.invitation.email,
+        expiresAt: result.invitation.expiresAt, emailSent,
+      },
+    };
+  } catch (e) {
+    if (isUniqueViolation(e, 'slug')) throw new ConflictException('Ese slug ya está en uso');
+    throw e;
   }
+}
 
   async rename(id: string, name: string, actor: AuthUser, ip: string | null) {
     await this.dataSource.transaction(async (tx) => {

@@ -9,11 +9,16 @@ export class CleanupService {
 
   @Cron('0 3 * * *')
   async purge() {
-    await this.dataSource.query(`DELETE FROM user_otps WHERE expires_at < now() - interval '1 day'`);
+    await this.dataSource.query(
+      `DELETE FROM user_otps WHERE expires_at < now() - interval '1 day'`,
+    );
     // Los revocados se conservan 30 días para detectar reutilización de tokens robados
     await this.dataSource.query(
       `DELETE FROM refresh_tokens
         WHERE expires_at < now() - interval '30 days' OR revoked_at < now() - interval '30 days'`,
+    );
+    await this.dataSource.query(
+      `DELETE FROM invitations WHERE COALESCE(accepted_at, revoked_at, expires_at) < now() - interval '90 days'`,
     );
     this.logger.log('Limpieza de OTP y sesiones antiguas completada');
   }

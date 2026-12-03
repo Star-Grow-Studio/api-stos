@@ -1,4 +1,3 @@
-// sync/catalog-validator.ts
 import { CATALOG } from '../catalog';
 import { AnyModuleDef, ScopeType } from '../define-module';
 import { ROLES, RoleDef } from '../roles.definition';

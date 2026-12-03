@@ -1,0 +1,347 @@
+import {
+  BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus,
+  Injectable, Logger, NotFoundException, UnauthorizedException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import * as argon2 from 'argon2';
+import { createHash, randomBytes } from 'crypto';
+import { DataSource, EntityManager } from 'typeorm';
+import { AuthUser } from '../../common/auth/auth-user';
+import { isUniqueViolation } from '../../common/db-utils';
+import { assertPasswordPolicy, checkPasswordPolicy } from '../../common/security/password-policy';
+import { AuditService } from '../audit/audit.service';
+import { MailService } from '../mail/mail.service';
+import { InviteUserDto } from './dto';
+import { Db, MembershipPolicyService } from './membership-policy.service';
+
+const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+const invalid = () =>
+  new BadRequestException({ message: 'Invitación inválida o vencida', code: 'INVALID_INVITATION' });
+
+interface PendingInvitation {
+  id: string; tenantId: string; email: string; roleId: string;
+  tenantName: string; roleName: string; userExists: boolean; expiresAt: Date;
+}
+
+@Injectable()
+export class InvitationsService {
+  private readonly logger = new Logger(InvitationsService.name);
+  private readonly ttlDays: number;
+  private readonly appUrl: string;
+
+  constructor(
+    private readonly dataSource: DataSource,
+    private readonly policy: MembershipPolicyService,
+    private readonly mail: MailService,
+    private readonly audit: AuditService,
+    config: ConfigService,
+  ) {
+    this.ttlDays = config.getOrThrow<number>('INVITATION_TTL_DAYS');
+    this.appUrl = config.getOrThrow<string>('APP_URL').replace(/\/+$/, '');
+  }
+
+  // ---------- núcleo (lo usan también el alta de tenants y el panel de plataforma) ----------
+
+  async create(
+    tx: EntityManager,
+    input: { tenantId: string; email: string; roleId: string; invitedBy: string; replacePending?: boolean },
+  ) {
+    const email = input.email.trim();
+    await this.policy.lockActiveTenant(tx, input.tenantId);
+
+    const [member] = await tx.query(
+      `SELECT tu.status FROM tenant_users tu JOIN users u ON u.id = tu.user_id
+        WHERE tu.tenant_id = $1 AND u.email = $2`,
+      [input.tenantId, email],
+    );
+    if (member) {
+      throw new ConflictException({
+        message: member.status === 'active'
+          ? 'Ese usuario ya pertenece al tenant'
+          : 'Ese usuario ya pertenece al tenant pero está inactivo: reactívalo',
+        code: 'ALREADY_MEMBER',
+      });
+    }
+
+    // Las vencidas dejan libre el cupo único; con replacePending también se reemplaza la vigente
+    await tx.query(
+      `UPDATE invitations SET revoked_at = now()
+        WHERE tenant_id = $1 AND email = $2 AND accepted_at IS NULL AND revoked_at IS NULL
+          AND ($3::boolean OR expires_at <= now())`,
+      [input.tenantId, email, input.replacePending === true],
+    );
+    const [pending] = await tx.query(
+      `SELECT id FROM invitations
+        WHERE tenant_id = $1 AND email = $2 AND accepted_at IS NULL AND revoked_at IS NULL`,
+      [input.tenantId, email],
+    );
+    if (pending) {
+      throw new ConflictException({
+        message: 'Ya hay una invitación pendiente para ese correo',
+        code: 'INVITATION_PENDING',
+        invitationId: pending.id,
+      });
+    }
+
+    await this.policy.assertSeatAvailable(tx, input.tenantId, true);
+
+    const token = randomBytes(32).toString('base64url'); // 43 caracteres, 256 bits
+    const [row] = await tx.query(
+      `INSERT INTO invitations (tenant_id, email, role_id, token_hash, invited_by, expires_at)
+       VALUES ($1, $2, $3, $4, $5, now() + interval '1 day' * $6::int)
+       RETURNING id, expires_at AS "expiresAt"`,
+      [input.tenantId, email, input.roleId, sha256(token), input.invitedBy, this.ttlDays],
+    );
+    return { id: row.id as string, token, expiresAt: row.expiresAt as Date, email };
+  }
+
+  /** Envía el correo. Nunca lanza: si falla, la invitación existe y se puede reenviar. */
+  async deliver(invitationId: string, token: string): Promise<boolean> {
+    try {
+      const [d] = await this.dataSource.query(
+        `SELECT i.email, t.name AS "tenantName", r.name AS "roleName",
+                COALESCE(NULLIF(trim(u.first_name || ' ' || u.last_name), ''), 'Un administrador') AS "inviterName"
+           FROM invitations i
+           JOIN tenants t ON t.id = i.tenant_id
+           JOIN roles r ON r.id = i.role_id
+           LEFT JOIN users u ON u.id = i.invited_by
+          WHERE i.id = $1`,
+        [invitationId],
+      );
+      if (!d) return false;
+      await this.mail.sendInvitation(d.email, {
+        tenantName: d.tenantName, inviterName: d.inviterName, roleName: d.roleName,
+        link: `${this.appUrl}/accept-invitation#token=${token}`, // el token va en el fragmento
+        ttlDays: this.ttlDays,
+      });
+      return true;
+    } catch (e) {
+      this.logger.error(`No se pudo enviar la invitación ${invitationId}: ${e instanceof Error ? e.message : e}`);
+      return false;
+    }
+  }
+
+  // ---------- panel del tenant ----------
+
+  async invite(tenantId: string, dto: InviteUserDto, actor: AuthUser, ip: string | null) {
+    const inv = await this.dataSource.transaction(async (tx) => {
+      const actorRoleId = await this.policy.requireActorRole(tx, tenantId, actor.userId);
+      const role = await this.policy.findTenantRole(tx, dto.roleCode);
+      await this.policy.assertCanAssign(tx, actorRoleId, role.id);
+
+      const created = await this.create(tx, { tenantId, email: dto.email, roleId: role.id, invitedBy: actor.userId });
+      await this.audit.log({
+        action: 'invitation.created', actorId: actor.userId, tenantId,
+        entityType: 'invitation', entityId: created.id, ip,
+        metadata: { email: created.email, roleCode: role.code },
+      }, tx);
+      return created;
+    });
+
+    const emailSent = await this.deliver(inv.id, inv.token);
+    return { id: inv.id, email: inv.email, expiresAt: inv.expiresAt, emailSent };
+  }
+
+  list(tenantId: string) {
+    return this.dataSource.query(
+      `SELECT i.id, i.email, i.created_at AS "createdAt", i.expires_at AS "expiresAt",
+              (i.expires_at <= now()) AS expired, i.last_sent_at AS "lastSentAt",
+              r.code AS "roleCode", r.name AS "roleName",
+              COALESCE(NULLIF(trim(u.first_name || ' ' || u.last_name), ''), u.email) AS "invitedBy"
+         FROM invitations i
+         JOIN roles r ON r.id = i.role_id
+         LEFT JOIN users u ON u.id = i.invited_by
+        WHERE i.tenant_id = $1 AND i.accepted_at IS NULL AND i.revoked_at IS NULL
+        ORDER BY i.created_at DESC
+        LIMIT 200`,
+      [tenantId],
+    );
+  }
+
+  async resend(tenantId: string, id: string, actor: AuthUser, ip: string | null) {
+    const out = await this.dataSource.transaction(async (tx) => {
+      const actorRoleId = await this.policy.requireActorRole(tx, tenantId, actor.userId);
+      await this.policy.lockActiveTenant(tx, tenantId);
+
+      const [inv] = await tx.query(
+        `SELECT role_id AS "roleId", (expires_at <= now()) AS expired,
+                (last_sent_at > now() - interval '60 seconds') AS cooling
+           FROM invitations
+          WHERE id = $1 AND tenant_id = $2 AND accepted_at IS NULL AND revoked_at IS NULL
+          FOR UPDATE`,
+        [id, tenantId],
+      );
+      if (!inv) throw new NotFoundException('Invitación no encontrada');
+      await this.policy.assertCanAssign(tx, actorRoleId, inv.roleId);
+      if (inv.cooling) {
+        throw new HttpException(
+          { message: 'Espera un minuto antes de reenviar', code: 'RESEND_COOLDOWN' },
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+      if (inv.expired) await this.policy.assertSeatAvailable(tx, tenantId, true); // las vencidas no ocupaban cupo
+
+      const token = randomBytes(32).toString('base64url');
+      const [row] = await tx.query(
+        `UPDATE invitations
+            SET token_hash = $2, expires_at = now() + interval '1 day' * $3::int, last_sent_at = now()
+          WHERE id = $1 RETURNING expires_at AS "expiresAt"`,
+        [id, sha256(token), this.ttlDays],
+      );
+      await this.audit.log({
+        action: 'invitation.resent', actorId: actor.userId, tenantId,
+        entityType: 'invitation', entityId: id, ip,
+      }, tx);
+      return { token, expiresAt: row.expiresAt as Date };
+    });
+
+    const emailSent = await this.deliver(id, out.token);
+    return { id, expiresAt: out.expiresAt, emailSent };
+  }
+
+  async revoke(tenantId: string, id: string, actor: AuthUser, ip: string | null) {
+    await this.dataSource.transaction(async (tx) => {
+      const actorRoleId = await this.policy.requireActorRole(tx, tenantId, actor.userId);
+      const [inv] = await tx.query(
+        `SELECT role_id AS "roleId" FROM invitations
+          WHERE id = $1 AND tenant_id = $2 AND accepted_at IS NULL AND revoked_at IS NULL
+          FOR UPDATE`,
+        [id, tenantId],
+      );
+      if (!inv) throw new NotFoundException('Invitación no encontrada');
+      await this.policy.assertCanAssign(tx, actorRoleId, inv.roleId);
+
+      await tx.query(`UPDATE invitations SET revoked_at = now() WHERE id = $1`, [id]);
+      await this.audit.log({
+        action: 'invitation.revoked', actorId: actor.userId, tenantId,
+        entityType: 'invitation', entityId: id, ip,
+      }, tx);
+    });
+  }
+
+  // ---------- panel de plataforma ----------
+
+  /** Invita (o reemplaza la invitación vigente) de un administrador para un tenant. */
+  async inviteTenantAdmin(tenantId: string, email: string, actor: AuthUser, ip: string | null) {
+    const inv = await this.dataSource.transaction(async (tx) => {
+      const role = await this.policy.findTenantRole(tx, 'tenant_admin');
+      const created = await this.create(tx, {
+        tenantId, email, roleId: role.id, invitedBy: actor.userId, replacePending: true,
+      });
+      await this.audit.log({
+        action: 'invitation.created', actorId: actor.userId, tenantId,
+        entityType: 'invitation', entityId: created.id, ip,
+        metadata: { email: created.email, roleCode: 'tenant_admin', viaPlatform: true },
+      }, tx);
+      return created;
+    });
+
+    const emailSent = await this.deliver(inv.id, inv.token);
+    return { id: inv.id, email: inv.email, expiresAt: inv.expiresAt, emailSent };
+  }
+
+  // ---------- aceptación (los llama el módulo auth) ----------
+
+  async preview(token: string) {
+    const inv = await this.findPending(this.dataSource, token);
+    if (!inv) throw invalid();
+    return {
+      email: inv.email, tenantName: inv.tenantName, roleName: inv.roleName,
+      userExists: inv.userExists, expiresAt: inv.expiresAt,
+    };
+  }
+
+  /** Correo sin cuenta: crea el usuario y lo une al tenant. */
+  async acceptNew(p: { token: string; password: string; firstName: string; lastName: string }, ip: string | null) {
+    const pre = await this.findPending(this.dataSource, p.token);
+    if (!pre) throw invalid();
+    if (pre.userExists) throw this.accountExists();
+
+    // Validaciones baratas y hash fuera de la transacción: no mantiene bloqueos mientras calcula
+    assertPasswordPolicy(checkPasswordPolicy(p.password, pre.email));
+    const hash = await argon2.hash(p.password);
+
+    try {
+      return await this.dataSource.transaction(async (tx) => {
+        await this.policy.lockActiveTenant(tx, pre.tenantId);
+        const inv = await this.findPending(tx, p.token, true);
+        if (!inv) throw invalid();
+        await this.policy.assertSeatAvailable(tx, inv.tenantId, false);
+
+        const [u] = await tx.query(
+          `INSERT INTO users (email, password_hash, first_name, last_name)
+           VALUES ($1, $2, $3, $4) RETURNING id`,
+          [inv.email, hash, p.firstName.trim(), p.lastName.trim()],
+        );
+        await this.addMember(tx, inv, u.id, ip);
+        return { userId: u.id as string };
+      });
+    } catch (e) {
+      if (isUniqueViolation(e, 'email')) throw this.accountExists();
+      throw e;
+    }
+  }
+
+  /** Correo con cuenta: el usuario ya autenticado reclama la invitación. */
+  async claim(actor: AuthUser, token: string, ip: string | null) {
+    const pre = await this.findPending(this.dataSource, token);
+    if (!pre) throw invalid();
+
+    const [user] = await this.dataSource.query(`SELECT email, status FROM users WHERE id = $1`, [actor.userId]);
+    if (!user || user.status !== 'active') throw new UnauthorizedException();
+    if (String(user.email).toLowerCase() !== pre.email.toLowerCase()) {
+      throw new ForbiddenException({ message: 'Esta invitación es para otra cuenta', code: 'INVITATION_EMAIL_MISMATCH' });
+    }
+
+    return this.dataSource.transaction(async (tx) => {
+      await this.policy.lockActiveTenant(tx, pre.tenantId);
+      const inv = await this.findPending(tx, token, true);
+      if (!inv) throw invalid();
+
+      const [exists] = await tx.query(
+        `SELECT 1 FROM tenant_users WHERE tenant_id = $1 AND user_id = $2`, [inv.tenantId, actor.userId],
+      );
+      if (exists) throw new ConflictException({ message: 'Ya perteneces a este tenant', code: 'ALREADY_MEMBER' });
+
+      await this.policy.assertSeatAvailable(tx, inv.tenantId, false);
+      await this.addMember(tx, inv, actor.userId, ip);
+      return { tenantId: inv.tenantId, tenantName: inv.tenantName };
+    });
+  }
+
+  // ---------- internos ----------
+
+  private async findPending(db: Db, token: string, forUpdate = false): Promise<PendingInvitation | null> {
+    const [inv] = await db.query(
+      `SELECT i.id, i.tenant_id AS "tenantId", i.email, i.role_id AS "roleId",
+              t.name AS "tenantName", r.name AS "roleName", i.expires_at AS "expiresAt",
+              EXISTS (SELECT 1 FROM users u WHERE u.email = i.email) AS "userExists"
+         FROM invitations i
+         JOIN tenants t ON t.id = i.tenant_id AND t.status = 'active'
+         JOIN roles r ON r.id = i.role_id AND r.is_active
+        WHERE i.token_hash = $1 AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > now()
+        ${forUpdate ? 'FOR UPDATE OF i' : ''}`,
+      [sha256(token)],
+    );
+    return inv ?? null;
+  }
+
+  private async addMember(tx: EntityManager, inv: PendingInvitation, userId: string, ip: string | null) {
+    await tx.query(
+      `INSERT INTO tenant_users (tenant_id, user_id, role_id, status) VALUES ($1, $2, $3, 'active')`,
+      [inv.tenantId, userId, inv.roleId],
+    );
+    await tx.query(`UPDATE invitations SET accepted_at = now(), accepted_by = $2 WHERE id = $1`, [inv.id, userId]);
+    await this.audit.log({
+      action: 'invitation.accepted', actorId: userId, tenantId: inv.tenantId,
+      entityType: 'invitation', entityId: inv.id, ip,
+    }, tx);
+  }
+
+  private accountExists() {
+    return new ConflictException({
+      message: 'Ya existe una cuenta con ese correo. Inicia sesión para aceptar la invitación.',
+      code: 'ACCOUNT_EXISTS',
+    });
+  }
+}
