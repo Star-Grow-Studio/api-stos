@@ -3,6 +3,50 @@ import * as argon2 from 'argon2';
 
 const DEV_PASSWORD = 'Dev12345!';
 
+const PLANS_SEED = [
+  {
+    code: 'starter',
+    name: 'Starter',
+    maxUsers: 10,
+    maxProjects: 5,
+    storageBytes: 1073741824,
+    modules: ['projects', 'assignments', 'requests'],
+  },
+  {
+    code: 'basic',
+    name: 'Básico',
+    maxUsers: 25,
+    maxProjects: 50,
+    storageBytes: 21474836480,
+    modules: ['projects', 'assignments', 'evidence', 'requests'],
+  },
+  {
+    code: 'professional',
+    name: 'Profesional',
+    maxUsers: 100,
+    maxProjects: 500,
+    storageBytes: 107374182400,
+    modules: ['projects', 'assignments', 'evidence', 'employees', 'reports', 'feedback', 'requests'],
+  },
+  {
+    code: 'enterprise',
+    name: 'Enterprise',
+    maxUsers: 1000,
+    maxProjects: 5000,
+    storageBytes: 1099511627776,
+    modules: [
+      'projects',
+      'assignments',
+      'evidence',
+      'employees',
+      'reports',
+      'feedback',
+      'requests',
+      'analytics',
+    ],
+  },
+] as const;
+
 async function main() {
   if (process.env.NODE_ENV === 'production') throw new Error('El seed no corre en producción');
   await dataSource.initialize();
@@ -14,24 +58,48 @@ async function main() {
       return rows[0].id as string;
     };
     const roleId = (code: string) => one('SELECT id FROM roles WHERE code = $1', [code]);
-    const moduleId = (code: string) => one('SELECT id FROM modules WHERE code = $1', [code]);
+    const moduleRows: { id: string; code: string }[] = await tx.query(
+      'SELECT id, code FROM modules WHERE is_active',
+    );
+    const moduleByCode = new Map(moduleRows.map((m) => [m.code, m.id]));
 
-    // Plan "starter": incluye Ventas, NO Inventario
-    const planId = await one(
-      `INSERT INTO plans (code, name, max_users, max_projects, storage_limit_bytes)
-       VALUES ('starter', 'Starter', 10, 5, 1073741824)
-       ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name RETURNING id`,
-      [],
-    );
+    // Limpia asignaciones de módulos obsoletos desactivados en catálogo.
     await tx.query(
-      `INSERT INTO plan_modules (plan_id, module_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-      [planId, await moduleId('sales')],
+      `DELETE FROM plan_modules WHERE module_id IN (SELECT id FROM modules WHERE NOT is_active)`,
     );
+
+    let starterPlanId = '';
+    for (const p of PLANS_SEED) {
+      const planId = await one(
+        `INSERT INTO plans (code, name, max_users, max_projects, storage_limit_bytes)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (code) DO UPDATE SET name = EXCLUDED.name RETURNING id`,
+        [p.code, p.name, p.maxUsers, p.maxProjects, p.storageBytes],
+      );
+      if (p.code === 'starter') {
+        starterPlanId = planId;
+      }
+
+      for (const modCode of p.modules) {
+        const modId = moduleByCode.get(modCode);
+        if (!modId) continue;
+        await tx.query(
+          `INSERT INTO plan_modules (plan_id, module_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+          [planId, modId],
+        );
+      }
+    }
 
     const tenantId = await one(
-      `INSERT INTO tenants (name, slug, plan_id) VALUES ('Empresa Demo', 'demo', $1)
-       ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name RETURNING id`,
-      [planId],
+      `INSERT INTO tenants (name, legal_name, contact_email, sector, slug, subdomain, plan_id)
+       VALUES ('Empresa Demo', 'Empresa Demo S.A.S.', 'admin@demo.local', 'servicios', 'demo', 'demo', $1)
+       ON CONFLICT (slug) DO UPDATE
+         SET name = EXCLUDED.name,
+             legal_name = COALESCE(tenants.legal_name, EXCLUDED.legal_name),
+             contact_email = COALESCE(tenants.contact_email, EXCLUDED.contact_email),
+             subdomain = COALESCE(tenants.subdomain, EXCLUDED.subdomain)
+       RETURNING id`,
+      [starterPlanId],
     );
     await tx.query(
       `INSERT INTO tenant_settings (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING`,
@@ -63,9 +131,9 @@ async function main() {
     await member(superId, 'tenant_admin');
 
     await member(await user('admin@demo.local', 'Admin'), 'tenant_admin');
-    await member(await user('seller@demo.local', 'Vendedor'), 'seller');
-    await member(await user('warehouse@demo.local', 'Bodeguero'), 'warehouse');
     await member(await user('lead@demo.local', 'Lider'), 'team_lead');
+    await member(await user('employee@demo.local', 'Colaborador'), 'employee');
+    await member(await user('owner@demo.local', 'Cliente'), 'owner');
   });
 
   console.log(`Seed listo. Contraseña de todos: ${DEV_PASSWORD}`);

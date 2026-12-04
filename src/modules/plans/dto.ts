@@ -2,7 +2,7 @@ import { OmitType, PartialType } from '@nestjs/mapped-types';
 import { Type } from 'class-transformer';
 import {
   ArrayUnique, IsArray, IsBoolean, IsInt, IsObject, IsOptional, IsString,
-  Matches, Max, MaxLength, Min, MinLength, ValidateNested,
+  IsUUID, Matches, Max, MaxLength, Min, MinLength, ValidateNested,
 } from 'class-validator';
 
 export class PlanModuleItemDto {
@@ -37,5 +37,15 @@ export class SetPlanModulesDto {
   modules!: PlanModuleItemDto[];
 
   /** Obligatorio para quitar módulos de un plan que ya tiene tenants. */
+  @IsOptional() @IsBoolean() confirmRemoval?: boolean;
+}
+
+export class SetModulePlansDto {
+  @IsArray()
+  @ArrayUnique()
+  @IsUUID('4', { each: true })
+  planIds!: string[];
+
+  /** Obligatorio para retirar el módulo de planes con empresas activas. */
   @IsOptional() @IsBoolean() confirmRemoval?: boolean;
 }

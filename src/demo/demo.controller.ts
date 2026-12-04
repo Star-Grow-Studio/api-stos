@@ -5,31 +5,24 @@ import { RequireModule, RequirePermissions } from '../modules/access-control/dec
 
 @Controller('demo')
 export class DemoController {
-  @Get('invoices')
-  @RequireModule('sales')
-  @RequirePermissions('invoices:read')
-  invoices(@CurrentUser() u: AuthUser) {
+  @Get('projects')
+  @RequireModule('projects')
+  @RequirePermissions('projects:read')
+  projects(@CurrentUser() u: AuthUser) {
     return { tenantId: u.tenantId, items: [] };
   }
 
-  @Post('invoices')
-  @RequireModule('sales')
-  @RequirePermissions('invoices:create')
-  createInvoice() {
+  @Post('projects')
+  @RequireModule('projects')
+  @RequirePermissions('projects:create')
+  createProject() {
     return { created: true };
   }
 
-  @Get('stock')
-  @RequireModule('inventory')
-  @RequirePermissions('stock:read')
-  stock() {
-    return { items: [] };
-  }
-
-  @Get('products') // compartido: sirve a ventas O inventario
-  @RequireModule('sales', 'inventory')
-  @RequirePermissions('products:read')
-  products() {
+  @Get('assignments')
+  @RequireModule('assignments')
+  @RequirePermissions('assignments:read')
+  assignments() {
     return { items: [] };
   }
 
