@@ -4,7 +4,6 @@ import {
   Get,
   HttpCode,
   Param,
-  ParseUUIDPipe,
   Patch,
   Post,
   Put,
@@ -14,7 +13,9 @@ import type { AuthUser } from '../../common/auth/auth-user';
 import { CurrentUser } from '../../common/auth/decorators';
 import { ClientIp } from '../../common/http/client-ip.decorator';
 import { RequirePermissions } from '../access-control/decorators';
+import { InvitationsService } from '../members/invitations.service';
 import {
+  AvailabilityQueryDto,
   ChangePlanDto,
   CreateTenantDto,
   InitialAdminDto,
@@ -23,7 +24,6 @@ import {
   UpdateTenantDto,
 } from './dto';
 import { TenantsAdminService } from './tenants-admin.service';
-import { InvitationsService } from '../members/invitations.service';
 
 @Controller('platform/tenants')
 export class PlatformTenantsController {
@@ -38,10 +38,16 @@ export class PlatformTenantsController {
     return this.tenants.list(q);
   }
 
-  @Get(':id')
+  @Get('availability')
   @RequirePermissions('tenants:read')
-  get(@Param('id', ParseUUIDPipe) id: string) {
-    return this.tenants.get(id);
+  checkAvailability(@Query() q: AvailabilityQueryDto) {
+    return this.tenants.checkAvailability(q.subdomain);
+  }
+
+  @Get(':idOrSlug')
+  @RequirePermissions('tenants:read')
+  get(@Param('idOrSlug') idOrSlug: string) {
+    return this.tenants.get(idOrSlug);
   }
 
   @Post()
@@ -54,73 +60,85 @@ export class PlatformTenantsController {
     return this.tenants.create(dto, u, ip);
   }
 
-  @Patch(':id')
+  @Patch(':idOrSlug')
   @RequirePermissions('tenants:manage')
-  rename(
-    @Param('id', ParseUUIDPipe) id: string,
+  patch(
+    @Param('idOrSlug') idOrSlug: string,
     @Body() dto: UpdateTenantDto,
     @CurrentUser() u: AuthUser,
     @ClientIp() ip: string | null,
   ) {
-    return this.tenants.rename(id, dto.name, u, ip);
+    return this.tenants.update(idOrSlug, dto, u, ip);
   }
 
-  @Put(':id/plan')
+  @Put(':idOrSlug')
+  @RequirePermissions('tenants:manage')
+  put(
+    @Param('idOrSlug') idOrSlug: string,
+    @Body() dto: UpdateTenantDto,
+    @CurrentUser() u: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    return this.tenants.update(idOrSlug, dto, u, ip);
+  }
+
+  @Put(':idOrSlug/plan')
   @RequirePermissions('tenants:manage')
   changePlan(
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('idOrSlug') idOrSlug: string,
     @Body() dto: ChangePlanDto,
     @CurrentUser() u: AuthUser,
     @ClientIp() ip: string | null,
   ) {
-    return this.tenants.changePlan(id, dto.planId, u, ip);
+    return this.tenants.changePlan(idOrSlug, dto.planId, u, ip);
   }
 
-  @Post(':id/suspend')
+  @Post(':idOrSlug/suspend')
   @HttpCode(200)
   @RequirePermissions('tenants:manage')
   suspend(
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('idOrSlug') idOrSlug: string,
     @Body() dto: StatusReasonDto,
     @CurrentUser() u: AuthUser,
     @ClientIp() ip: string | null,
   ) {
-    return this.tenants.changeStatus(id, 'suspended', dto.reason, u, ip);
+    return this.tenants.changeStatus(idOrSlug, 'suspended', dto.reason, u, ip);
   }
 
-  @Post(':id/reactivate')
+  @Post(':idOrSlug/reactivate')
   @HttpCode(200)
   @RequirePermissions('tenants:manage')
   reactivate(
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('idOrSlug') idOrSlug: string,
     @Body() dto: StatusReasonDto,
     @CurrentUser() u: AuthUser,
     @ClientIp() ip: string | null,
   ) {
-    return this.tenants.changeStatus(id, 'active', dto.reason, u, ip);
+    return this.tenants.changeStatus(idOrSlug, 'active', dto.reason, u, ip);
   }
 
-  @Post(':id/cancel')
+  @Post(':idOrSlug/cancel')
   @HttpCode(200)
   @RequirePermissions('tenants:manage')
   cancel(
-    @Param('id', ParseUUIDPipe) id: string,
+    @Param('idOrSlug') idOrSlug: string,
     @Body() dto: StatusReasonDto,
     @CurrentUser() u: AuthUser,
     @ClientIp() ip: string | null,
   ) {
-    return this.tenants.changeStatus(id, 'cancelled', dto.reason, u, ip);
+    return this.tenants.changeStatus(idOrSlug, 'cancelled', dto.reason, u, ip);
   }
 
-  @Post(':id/admin-invitation')
+  @Post(':idOrSlug/admin-invitation')
   @HttpCode(200)
   @RequirePermissions('tenants:manage')
-  inviteAdmin(
-    @Param('id', ParseUUIDPipe) id: string,
+  async inviteAdmin(
+    @Param('idOrSlug') idOrSlug: string,
     @Body() dto: InitialAdminDto,
     @CurrentUser() u: AuthUser,
     @ClientIp() ip: string | null,
   ) {
+    const id = await this.tenants.resolveTenantId(idOrSlug);
     return this.invitations.inviteTenantAdmin(id, dto.email, u, ip);
   }
 }
