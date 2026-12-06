@@ -1,0 +1,21 @@
+import { Column, CreateDateColumn, Entity, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
+
+export type ProjectStatus = 'in_progress' | 'completed' | 'not_started' | 'cancelled';
+
+@Entity('projects')
+export class ProjectEntity {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column({ type: 'uuid' }) tenantId!: string;
+  @Column({ type: 'varchar', length: 50 }) code!: string;
+  @Column({ type: 'varchar', length: 200 }) name!: string;
+  @Column({ type: 'varchar', length: 200 }) client!: string;
+  @Column({ type: 'varchar', length: 200 }) owner!: string;
+  @Column({ type: 'varchar', length: 20 }) status!: ProjectStatus;
+  @Column({ type: 'int', default: 0 }) progress!: number;
+  @Column({ type: 'date' }) startDate!: string;
+  @Column({ type: 'date' }) endDate!: string;
+  @Column({ type: 'text', nullable: true }) description!: string | null;
+  @Column({ type: 'timestamptz', nullable: true }) archivedAt!: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}

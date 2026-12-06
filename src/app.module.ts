@@ -16,13 +16,14 @@ import { DemoController } from './demo/demo.controller';
 import { AuditModule } from './modules/audit/audit.module';
 import { ScheduleModule } from '@nestjs/schedule';
 import { MembersModule } from './modules/members/members.module';
+import { ProjectsModule } from './modules/projects/projects.module';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true, validate: validateEnv }),
     TypeOrmModule.forRoot({ ...dataSourceOptions, autoLoadEntities: true }),
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 100 }]),
-    AccessControlModule, UsersModule, TenantsModule, PlansModule, AuthModule, AuditModule, MembersModule, 
+    AccessControlModule, UsersModule, TenantsModule, PlansModule, AuthModule, AuditModule, MembersModule, ProjectsModule,
     ScheduleModule.forRoot()
   ],
   controllers: [DemoController], // temporal: bórralo cuando haya módulos reales
