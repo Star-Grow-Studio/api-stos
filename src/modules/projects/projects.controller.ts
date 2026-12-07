@@ -17,6 +17,20 @@ export class ProjectsController {
     return this.projects.list(tenantOf(user), query);
   }
 
+  /** KPIs del tenant. Declarado antes de `:id` para que no se interprete como un id. */
+  @Get('summary')
+  @RequirePermissions('projects:read')
+  summary(@CurrentUser() user: AuthUser) {
+    return this.projects.summary(tenantOf(user));
+  }
+
+  /** Valores distintos de cliente y responsable, para poblar filtros. */
+  @Get('facets')
+  @RequirePermissions('projects:read')
+  facets(@CurrentUser() user: AuthUser) {
+    return this.projects.facets(tenantOf(user));
+  }
+
   @Get(':id')
   @RequirePermissions('projects:read')
   get(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {

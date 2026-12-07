@@ -1,6 +1,5 @@
 import { Column, CreateDateColumn, Entity, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
-
-export type ProjectStatus = 'in_progress' | 'completed' | 'not_started' | 'cancelled';
+import type { ProjectStatus } from '../constants/project.constants';
 
 @Entity('projects')
 export class ProjectEntity {
@@ -10,6 +9,7 @@ export class ProjectEntity {
   @Column({ type: 'varchar', length: 200 }) name!: string;
   @Column({ type: 'varchar', length: 200 }) client!: string;
   @Column({ type: 'varchar', length: 200 }) owner!: string;
+  @Column({ type: 'varchar', length: 254, nullable: true }) ownerEmail!: string | null;
   @Column({ type: 'varchar', length: 20 }) status!: ProjectStatus;
   @Column({ type: 'int', default: 0 }) progress!: number;
   @Column({ type: 'date' }) startDate!: string;

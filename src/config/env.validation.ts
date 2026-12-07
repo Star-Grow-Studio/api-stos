@@ -47,6 +47,11 @@ class EnvironmentVariables {
   @IsInt() @Min(1) @Max(60) OTP_TTL_MINUTES: number = 10;
   @IsUrl({ require_tld: false }) APP_URL: string = 'http://localhost:4200';
   @IsInt() @Min(1) @Max(30) INVITATION_TTL_DAYS: number = 7;
+
+  // Archivos: `s3` está reservado para producción (aún sin implementar).
+  @IsIn(['local', 's3']) FILES_DRIVER: 'local' | 's3' = 'local';
+  @IsString() FILES_LOCAL_DIR: string = 'storage';
+  @IsInt() @Min(30) @Max(86400) FILES_URL_TTL_SECONDS: number = 900;
 }
 
 export function validateEnv(config: Record<string, unknown>) {
