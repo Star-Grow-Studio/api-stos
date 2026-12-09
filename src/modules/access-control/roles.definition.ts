@@ -33,6 +33,7 @@ export const ROLES = [
       'users:assign-role',
       'projects:access',
       'projects:read',
+      'projects:read-all',
       'projects:create',
       'projects:update',
       'assignments:access',
@@ -72,7 +73,7 @@ export const ROLES = [
   },
   {
     code: 'owner',
-    name: 'Propietario / Cliente',
+    name: 'Responsable del proyecto',
     scope: 'tenant',
     description: 'Consulta avance de proyectos, informes, evidencias y envía retroalimentación',
     permissions: [

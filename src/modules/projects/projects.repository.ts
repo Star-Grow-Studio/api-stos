@@ -42,24 +42,29 @@ const VIEW_COLUMNS = `p.id, p.code, p.name, p.client, p.owner, p.owner_email AS 
 
 type Db = DataSource | EntityManager;
 
+/** Condición SQL: el proyecto `p` está asignado al usuario del parámetro. */
+const assignedTo = (param: string) =>
+  `EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = ${param})`;
+
 /**
  * Acceso a datos de proyectos. Solo SQL parametrizado; no contiene reglas de negocio.
  * Toda consulta filtra por `tenant_id` y excluye archivados.
+ * `memberId` limita además a los proyectos asignados a ese usuario (`null` = todos).
  */
 @Injectable()
 export class ProjectsRepository {
   constructor(private readonly dataSource: DataSource) {}
 
-  async list(tenantId: string, query: ListProjectsDto): Promise<Page<ProjectView>> {
+  async list(tenantId: string, query: ListProjectsDto, memberId: string | null): Promise<Page<ProjectView>> {
     const filters = new WhereBuilder();
-    this.addFilters(filters, tenantId, query);
+    this.addFilters(filters, tenantId, query, memberId);
     const [{ total }] = await this.dataSource.query(
       `SELECT count(*)::int AS total FROM projects p ${filters.sql}`,
       filters.params,
     );
 
     const where = new WhereBuilder();
-    this.addFilters(where, tenantId, query);
+    this.addFilters(where, tenantId, query, memberId);
     const limit = where.push(query.limit);
     const offset = where.push(query.offset);
     const direction = query.sortDir === 'asc' ? 'ASC' : 'DESC';
@@ -147,13 +152,14 @@ export class ProjectsRepository {
     return rows[0].archivedAt;
   }
 
-  async summary(tenantId: string): Promise<ProjectsSummary> {
+  async summary(tenantId: string, memberId: string | null): Promise<ProjectsSummary> {
     const rows: { status: ProjectStatus; count: number }[] = await this.dataSource.query(
       `SELECT status, count(*)::int AS count
-         FROM projects
+         FROM projects p
         WHERE tenant_id = $1 AND archived_at IS NULL
+          AND ($2::uuid IS NULL OR ${assignedTo('$2')})
         GROUP BY status`,
-      [tenantId],
+      [tenantId, memberId],
     );
     const byStatus = Object.fromEntries(PROJECT_STATUSES.map((s) => [s, 0])) as ProjectsSummary['byStatus'];
     for (const row of rows) byStatus[row.status] = row.count;
@@ -169,15 +175,16 @@ export class ProjectsRepository {
     };
   }
 
-  async facets(tenantId: string): Promise<ProjectsFacets> {
+  async facets(tenantId: string, memberId: string | null): Promise<ProjectsFacets> {
     const [clients, owners]: { value: string }[][] = await Promise.all(
       (['client', 'owner'] as const).map((column) =>
         this.dataSource.query(
           `SELECT DISTINCT ${column} AS value
-             FROM projects
+             FROM projects p
             WHERE tenant_id = $1 AND archived_at IS NULL
+              AND ($2::uuid IS NULL OR ${assignedTo('$2')})
             ORDER BY ${column}`,
-          [tenantId],
+          [tenantId, memberId],
         ),
       ),
     );
@@ -207,8 +214,9 @@ export class ProjectsRepository {
     return tenant ?? null;
   }
 
-  private addFilters(where: WhereBuilder, tenantId: string, query: ListProjectsDto): void {
+  private addFilters(where: WhereBuilder, tenantId: string, query: ListProjectsDto, memberId: string | null): void {
     where.add((p) => `(p.tenant_id = ${p} AND p.archived_at IS NULL)`, tenantId);
+    if (memberId) where.add(assignedTo, memberId);
     if (query.status) where.add((p) => `p.status = ${p}`, query.status);
     if (query.client?.trim()) where.add((p) => `lower(p.client) = lower(${p})`, query.client.trim());
     if (query.owner?.trim()) where.add((p) => `lower(p.owner) = lower(${p})`, query.owner.trim());

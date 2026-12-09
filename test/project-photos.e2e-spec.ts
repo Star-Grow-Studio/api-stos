@@ -88,6 +88,13 @@ describe('Project photos (e2e)', () => {
 
     it('un rol sin projects:update no puede subir (403) pero sí ver', async () => {
       await upload(PNG, 'a.png', {}, projectId, employee).expect(403);
+      // El colaborador solo ve los proyectos a los que está asignado.
+      await http.get(photos()).set(as(employee)).expect(404);
+      await db.query(
+        `INSERT INTO project_members (project_id, user_id, tenant_id)
+         SELECT p.id, u.id, p.tenant_id FROM projects p, users u WHERE p.id = $1 AND u.email = 'employee@demo.local'`,
+        [projectId],
+      );
       await http.get(photos()).set(as(employee)).expect(200);
     });
 
@@ -102,7 +109,7 @@ describe('Project photos (e2e)', () => {
 
   describe('subida y validación', () => {
     it('sube una foto, guarda el archivo y la deja en la lista con URL firmada', async () => {
-      const res = await upload(PNG, 'Fachada ñandú.png', { area: ' Fachada ', caption: 'Vista frontal' }).expect(201);
+      const res = await upload(PNG, 'Fachada ñandú.png', { caption: ' Vista frontal ' }).expect(201);
       const [photo] = res.body;
 
       expect(photo).toMatchObject({
@@ -112,7 +119,7 @@ describe('Project photos (e2e)', () => {
         fileName: 'Fachada ñandú.png',
         mimeType: 'image/png',
         sizeBytes: PNG.length,
-        metadata: { area: 'Fachada', caption: 'Vista frontal' },
+        metadata: { caption: 'Vista frontal' },
       });
       expect(photo.url).toMatch(/^files\/[0-9a-f-]+\/content\?exp=\d+&sig=[0-9a-f]+$/);
       expect(photo).not.toHaveProperty('storageKey');
@@ -226,19 +233,19 @@ describe('Project photos (e2e)', () => {
     let storageKey: string;
 
     beforeAll(async () => {
-      fileId = (await upload(PNG, 'editar.png', { area: 'Nivel 1' }).expect(201)).body[0].id;
+      fileId = (await upload(PNG, 'editar.png', { caption: 'Nivel 1' }).expect(201)).body[0].id;
       [{ storage_key: storageKey }] = await db.query(`SELECT storage_key FROM files WHERE id = $1`, [fileId]);
     });
 
     it('cambia y quita datos descriptivos', async () => {
-      const set = await http.patch(`${photos()}/${fileId}`).set(as(admin)).send({ area: 'Nivel 2', caption: 'Detalle' }).expect(200);
-      expect(set.body.metadata).toEqual({ area: 'Nivel 2', caption: 'Detalle' });
+      const set = await http.patch(`${photos()}/${fileId}`).set(as(admin)).send({ caption: 'Detalle' }).expect(200);
+      expect(set.body.metadata).toEqual({ caption: 'Detalle' });
       const cleared = await http.patch(`${photos()}/${fileId}`).set(as(admin)).send({ caption: null }).expect(200);
-      expect(cleared.body.metadata).toEqual({ area: 'Nivel 2' });
+      expect(cleared.body.metadata).toEqual({});
     });
 
     it('no permite tocar un archivo desde otro proyecto (404)', async () => {
-      await http.patch(`${photos(otherProjectId)}/${fileId}`).set(as(admin)).send({ area: 'x' }).expect(404);
+      await http.patch(`${photos(otherProjectId)}/${fileId}`).set(as(admin)).send({ caption: 'x' }).expect(404);
       await http.delete(`${photos(otherProjectId)}/${fileId}`).set(as(admin)).expect(404);
     });
 

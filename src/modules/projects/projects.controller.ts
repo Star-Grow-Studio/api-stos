@@ -14,27 +14,27 @@ export class ProjectsController {
   @Get()
   @RequirePermissions('projects:read')
   list(@CurrentUser() user: AuthUser, @Query() query: ListProjectsDto) {
-    return this.projects.list(tenantOf(user), query);
+    return this.projects.list(user, query);
   }
 
-  /** KPIs del tenant. Declarado antes de `:id` para que no se interprete como un id. */
+  /** KPIs de los proyectos visibles. Declarado antes de `:id` para que no se interprete como un id. */
   @Get('summary')
   @RequirePermissions('projects:read')
   summary(@CurrentUser() user: AuthUser) {
-    return this.projects.summary(tenantOf(user));
+    return this.projects.summary(user);
   }
 
   /** Valores distintos de cliente y responsable, para poblar filtros. */
   @Get('facets')
   @RequirePermissions('projects:read')
   facets(@CurrentUser() user: AuthUser) {
-    return this.projects.facets(tenantOf(user));
+    return this.projects.facets(user);
   }
 
   @Get(':id')
   @RequirePermissions('projects:read')
   get(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
-    return this.projects.get(tenantOf(user), id);
+    return this.projects.get(user, id);
   }
 
   @Post()

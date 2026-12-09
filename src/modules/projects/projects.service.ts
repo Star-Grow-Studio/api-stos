@@ -1,9 +1,11 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
+import { tenantOf } from '../../common/auth/tenant-of';
 import { isUniqueViolation } from '../../common/db-utils';
 import { AuditService } from '../audit/audit.service';
 import type { CreateProjectDto, ListProjectsDto, UpdateProjectDto } from './dto';
+import { ProjectAccessService } from './project-access.service';
 import { ProjectsRepository } from './projects.repository';
 import { assertDateRange, diffProject, mergeProject } from './projects.rules';
 import type { Page, ProjectFields, ProjectsFacets, ProjectsSummary, ProjectView } from './projects.types';
@@ -17,24 +19,27 @@ export class ProjectsService {
     private readonly dataSource: DataSource,
     private readonly repository: ProjectsRepository,
     private readonly audit: AuditService,
+    private readonly access: ProjectAccessService,
   ) {}
 
-  list(tenantId: string, query: ListProjectsDto): Promise<Page<ProjectView>> {
-    return this.repository.list(tenantId, query);
+  async list(user: AuthUser, query: ListProjectsDto): Promise<Page<ProjectView>> {
+    return this.repository.list(tenantOf(user), query, await this.access.memberFilter(user));
   }
 
-  summary(tenantId: string): Promise<ProjectsSummary> {
-    return this.repository.summary(tenantId);
+  async summary(user: AuthUser): Promise<ProjectsSummary> {
+    return this.repository.summary(tenantOf(user), await this.access.memberFilter(user));
   }
 
-  facets(tenantId: string): Promise<ProjectsFacets> {
-    return this.repository.facets(tenantId);
+  async facets(user: AuthUser): Promise<ProjectsFacets> {
+    return this.repository.facets(tenantOf(user), await this.access.memberFilter(user));
   }
 
-  async get(tenantId: string, id: string): Promise<ProjectView> {
-    const project = await this.repository.findById(tenantId, id);
+  /** Incluye `canManage`: si este usuario puede editar el proyecto y sus fotos y áreas. */
+  async get(user: AuthUser, id: string): Promise<ProjectView & { canManage: boolean }> {
+    const canManage = await this.access.assertVisible(user, id);
+    const project = await this.repository.findById(tenantOf(user), id);
     if (!project) throw new NotFoundException('Proyecto no encontrado');
-    return project;
+    return { ...project, canManage };
   }
 
   async create(
@@ -82,7 +87,7 @@ export class ProjectsService {
         );
         return projectId;
       });
-      return await this.get(tenantId, id);
+      return await this.get(actor, id);
     } catch (error) {
       if (isUniqueViolation(error, 'code')) throw new ConflictException(DUPLICATE_CODE);
       throw error;
@@ -96,6 +101,7 @@ export class ProjectsService {
     actor: AuthUser,
     ip: string | null,
   ): Promise<ProjectView> {
+    await this.access.assertManageable(actor, id);
     try {
       await this.dataSource.transaction(async (tx) => {
         const current = await this.repository.lockById(tx, tenantId, id);
@@ -120,7 +126,7 @@ export class ProjectsService {
           tx,
         );
       });
-      return await this.get(tenantId, id);
+      return await this.get(actor, id);
     } catch (error) {
       if (isUniqueViolation(error, 'code')) throw new ConflictException(DUPLICATE_CODE);
       throw error;
