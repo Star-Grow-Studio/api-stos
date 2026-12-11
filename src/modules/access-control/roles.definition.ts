@@ -38,6 +38,7 @@ export const ROLES = [
       'projects:update',
       'assignments:access',
       'assignments:read',
+      'assignments:read-all',
       'assignments:create',
       'assignments:update',
       'evidence:access',

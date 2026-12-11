@@ -42,9 +42,11 @@ const VIEW_COLUMNS = `p.id, p.code, p.name, p.client, p.owner, p.owner_email AS 
 
 type Db = DataSource | EntityManager;
 
-/** Condición SQL: el proyecto `p` está asignado al usuario del parámetro. */
+/** Condición SQL: el usuario tiene acceso asignado al proyecto `p` o trabajo en él. */
 const assignedTo = (param: string) =>
-  `EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = ${param})`;
+  `(EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = ${param})
+    OR EXISTS (SELECT 1 FROM assignments a WHERE a.project_id = p.id AND a.assignee_id = ${param}
+                AND a.status <> 'cancelled'))`;
 
 /**
  * Acceso a datos de proyectos. Solo SQL parametrizado; no contiene reglas de negocio.

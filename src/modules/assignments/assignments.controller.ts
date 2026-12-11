@@ -1,0 +1,218 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  MessageEvent,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Sse,
+  UploadedFile,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { Observable, interval, map, merge, startWith } from 'rxjs';
+import type { AuthUser } from '../../common/auth/auth-user';
+import { AuthOnly, CurrentUser } from '../../common/auth/decorators';
+import { tenantOf } from '../../common/auth/tenant-of';
+import { ClientIp } from '../../common/http/client-ip.decorator';
+import { RequirePermissions } from '../access-control/decorators';
+import type { UploadedFileLike } from '../files/files.types';
+import { AssignmentEvents } from './assignment-events.service';
+import { AssignmentFeedbackService } from './assignment-feedback.service';
+import { AssignmentsService, EVIDENCE_MAX_BYTES } from './assignments.service';
+import {
+  CreateAssignmentDto,
+  EvidenceDto,
+  FeedbackDto,
+  NonComplianceDto,
+  ReopenDto,
+  PushSubscriptionDto,
+  ReplyDto,
+  ToggleTaskDto,
+} from './dto';
+import { NonComplianceService } from './non-compliance.service';
+import { PushService } from './push.service';
+
+@Controller('assignments')
+export class AssignmentsController {
+  constructor(
+    private readonly assignments: AssignmentsService,
+    private readonly events: AssignmentEvents,
+    private readonly feedback: AssignmentFeedbackService,
+    private readonly nonCompliance: NonComplianceService,
+  ) {}
+
+  @Get()
+  @RequirePermissions('assignments:read')
+  list(@CurrentUser() user: AuthUser) {
+    return this.assignments.list(user);
+  }
+
+  /** Avisos en vivo: qué asignación cambió; el cliente vuelve a pedirla. */
+  @Sse('stream')
+  @RequirePermissions('assignments:read')
+  async stream(@CurrentUser() user: AuthUser): Promise<Observable<MessageEvent>> {
+    const changes = this.events
+      .watch(tenantOf(user), await this.assignments.memberFilter(user))
+      .pipe(map(({ assignmentId, type }): MessageEvent => ({ data: { assignmentId, type } })));
+    const heartbeat = interval(25_000).pipe(
+      startWith(0),
+      map((): MessageEvent => ({ data: { type: 'ping' } })),
+    );
+    return merge(changes, heartbeat);
+  }
+
+  @Get('assignees')
+  @RequirePermissions('assignments:create')
+  assignees(@CurrentUser() user: AuthUser) {
+    return this.assignments.assignees(tenantOf(user));
+  }
+
+  @Get(':id')
+  @RequirePermissions('assignments:read')
+  get(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    return this.assignments.get(user, id);
+  }
+
+  @Post()
+  @RequirePermissions('assignments:create')
+  create(@Body() dto: CreateAssignmentDto, @CurrentUser() user: AuthUser, @ClientIp() ip: string | null) {
+    return this.assignments.create(user, dto, ip);
+  }
+
+  @Post(':id/start')
+  @HttpCode(200)
+  @RequirePermissions('assignments:update')
+  start(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser, @ClientIp() ip: string | null) {
+    return this.assignments.start(user, id, ip);
+  }
+
+  @Patch(':id/tasks/:taskId')
+  @RequirePermissions('assignments:update')
+  toggleTask(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('taskId', ParseUUIDPipe) taskId: string,
+    @Body() dto: ToggleTaskDto,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    return this.assignments.toggleTask(user, id, taskId, dto.completed, ip);
+  }
+
+  @Post(':id/complete')
+  @HttpCode(200)
+  @RequirePermissions('assignments:update')
+  complete(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser, @ClientIp() ip: string | null) {
+    return this.assignments.complete(user, id, ip);
+  }
+
+  @Get(':id/history')
+  @RequirePermissions('assignments:read')
+  history(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    return this.nonCompliance.history(user, id);
+  }
+
+  @Post(':id/non-compliances')
+  @RequirePermissions('assignments:create')
+  registerNonCompliance(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: NonComplianceDto,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    return this.nonCompliance.register(user, id, dto, ip);
+  }
+
+  @Post(':id/reopen')
+  @HttpCode(200)
+  @RequirePermissions('assignments:create')
+  reopen(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ReopenDto,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    return this.nonCompliance.reopen(user, id, dto, ip);
+  }
+
+  @Get(':id/feedback')
+  @RequirePermissions('assignments:read')
+  listFeedback(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    return this.feedback.list(user, id);
+  }
+
+  @Post(':id/feedback')
+  @RequirePermissions('assignments:read')
+  post(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: FeedbackDto,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    return this.feedback.add(user, id, { comment: dto.comment, category: dto.category }, ip);
+  }
+
+  @Post(':id/feedback/:feedbackId/replies')
+  @RequirePermissions('assignments:read')
+  reply(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('feedbackId', ParseUUIDPipe) parentId: string,
+    @Body() dto: ReplyDto,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    return this.feedback.add(user, id, { comment: dto.comment, parentId }, ip);
+  }
+
+  @Get(':id/evidences')
+  @RequirePermissions('assignments:read')
+  evidences(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    return this.assignments.evidences(user, id);
+  }
+
+  @Post(':id/evidences')
+  @RequirePermissions('assignments:update')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: EVIDENCE_MAX_BYTES, files: 1 } }))
+  addEvidence(
+    @Param('id', ParseUUIDPipe) id: string,
+    @UploadedFile() file: UploadedFileLike | undefined,
+    @Body() dto: EvidenceDto,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    return this.assignments.addEvidence(user, id, file, dto, ip);
+  }
+}
+
+/** Suscripción del navegador del usuario a sus notificaciones. */
+@Controller('push')
+export class PushController {
+  constructor(private readonly push: PushService) {}
+
+  @Get('public-key')
+  @AuthOnly()
+  publicKey() {
+    return { publicKey: this.push.publicKey };
+  }
+
+  @Post('subscriptions')
+  @HttpCode(204)
+  @AuthOnly()
+  async subscribe(@Body() dto: PushSubscriptionDto, @CurrentUser() user: AuthUser) {
+    if (!(await this.push.subscribe(user.userId, dto))) {
+      throw new BadRequestException('Servicio de notificaciones no admitido');
+    }
+  }
+
+  @Delete('subscriptions')
+  @HttpCode(204)
+  @AuthOnly()
+  async unsubscribe(@Body() dto: PushSubscriptionDto, @CurrentUser() user: AuthUser) {
+    await this.push.unsubscribe(user.userId, dto.endpoint);
+  }
+}

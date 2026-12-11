@@ -28,7 +28,11 @@ export class ProjectAccessService {
       return access.permissions.includes('projects:update');
     }
     const [member] = await this.dataSource.query(
-      `SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2 AND tenant_id = $3`,
+      `SELECT 1 FROM project_members WHERE project_id = $1 AND user_id = $2 AND tenant_id = $3
+       UNION ALL
+       SELECT 1 FROM assignments WHERE project_id = $1 AND assignee_id = $2 AND tenant_id = $3
+          AND status <> 'cancelled'
+       LIMIT 1`,
       [projectId, user.userId, tenantOf(user)],
     );
     if (!member) throw new NotFoundException('Proyecto no encontrado');
