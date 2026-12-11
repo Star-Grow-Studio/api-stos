@@ -6,12 +6,13 @@ import { AssignmentEvents } from './assignment-events.service';
 import { AssignmentFeedbackService } from './assignment-feedback.service';
 import { AssignmentsController, PushController } from './assignments.controller';
 import { AssignmentsService } from './assignments.service';
+import { AssignmentManagementService } from './assignment-management.service';
 import { NonComplianceService } from './non-compliance.service';
 import { PushService } from './push.service';
 
 @Module({
   imports: [AccessControlModule, AuditModule, FilesModule],
   controllers: [AssignmentsController, PushController],
-  providers: [AssignmentsService, AssignmentFeedbackService, NonComplianceService, AssignmentEvents, PushService],
+  providers: [AssignmentsService, AssignmentFeedbackService, NonComplianceService, AssignmentManagementService, AssignmentEvents, PushService],
 })
 export class AssignmentsModule {}

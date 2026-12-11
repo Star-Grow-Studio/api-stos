@@ -152,6 +152,37 @@ describe('Asignaciones (e2e)', () => {
     expect(after.reopenings).toMatchObject([{ reason: 'Prórroga' }]);
   });
 
+  it('edita, cambia tareas y cancela solo mientras está abierta', async () => {
+    const created = (await http.post('/api/assignments').set(as(admin)).send(body()).expect(201)).body;
+    const url = `/api/assignments/${created.id}`;
+    const changes = {
+      assigneeId: created.assigneeId,
+      title: 'Título corregido',
+      priority: 'Baja',
+      dueDate: created.dueDate,
+      estimatedMinutes: 60,
+    };
+    await http.put(url).set(as(employee)).send(changes).expect(403);
+    await http.put(url).set(as(admin)).send({ ...changes, dueDate: '2020-01-01' }).expect(400);
+    const updated = (await http.put(url).set(as(admin)).send(changes).expect(200)).body;
+    expect(updated).toMatchObject({ title: 'Título corregido', priority: 'Baja', estimatedMinutes: 60 });
+
+    const added = (await http.post(`${url}/tasks`).set(as(admin)).send({ title: 'Extra' }).expect(201)).body;
+    expect(added.tasks).toHaveLength(3);
+    for (const task of added.tasks.slice(1)) await http.delete(`${url}/tasks/${task.id}`).set(as(admin)).expect(200);
+    await http.delete(`${url}/tasks/${added.tasks[0].id}`).set(as(admin)).expect(409);
+
+    const cancel = (token: string) => http.post(`${url}/cancel`).set(as(token)).send({ reason: 'Ya no aplica' });
+    await cancel(employee).expect(403);
+    expect((await cancel(admin).expect(200)).body.status).toBe('cancelled');
+    await http.put(url).set(as(admin)).send(changes).expect(409);
+    await http.post(`${url}/start`).set(as(employee)).expect(409);
+    const history = (await http.get(`${url}/history`).set(as(admin)).expect(200)).body;
+    expect(history.changes.map((c: { action: string }) => c.action)).toEqual(
+      expect.arrayContaining(['assignment.edited', 'assignment.task_added', 'assignment.cancelled']),
+    );
+  });
+
   it('registra novedades y respuestas', async () => {
     const url = `/api/assignments/${assignment.id}/feedback`;
     await http.post(url).set(as(employee)).send({ category: 'materiales', comment: 'x' }).expect(400);

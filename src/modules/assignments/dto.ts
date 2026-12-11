@@ -81,3 +81,21 @@ export class ReopenDto {
   @IsDateString({ strict: true }) @Matches(/^\d{4}-\d{2}-\d{2}$/) dueDate!: string;
   @IsOptional() @IsInt() @Min(1) @Max(10080) estimatedMinutes?: number;
 }
+
+export class UpdateAssignmentDto {
+  @IsUUID() assigneeId!: string;
+  @Transform(trim) @IsString() @MinLength(2) @MaxLength(200) title!: string;
+  @IsOptional() @IsString() @MaxLength(2000) description?: string;
+  @IsIn(['Alta', 'Media', 'Baja']) priority!: string;
+  @IsOptional() @IsDateString({ strict: true }) @Matches(/^\d{4}-\d{2}-\d{2}$/) startDate?: string;
+  @IsDateString({ strict: true }) @Matches(/^\d{4}-\d{2}-\d{2}$/) dueDate!: string;
+  @IsOptional() @IsInt() @Min(1) @Max(10080) estimatedMinutes?: number;
+}
+
+export class CancelDto {
+  @Transform(trim) @IsString() @MinLength(2) @MaxLength(2000) reason!: string;
+}
+
+export class TaskDto {
+  @Transform(trim) @IsString() @MinLength(1) @MaxLength(200) title!: string;
+}

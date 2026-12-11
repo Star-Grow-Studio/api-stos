@@ -10,6 +10,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   Sse,
   UploadedFile,
   UseInterceptors,
@@ -24,8 +25,10 @@ import { RequirePermissions } from '../access-control/decorators';
 import type { UploadedFileLike } from '../files/files.types';
 import { AssignmentEvents } from './assignment-events.service';
 import { AssignmentFeedbackService } from './assignment-feedback.service';
+import { AssignmentManagementService } from './assignment-management.service';
 import { AssignmentsService, EVIDENCE_MAX_BYTES } from './assignments.service';
 import {
+  CancelDto,
   CreateAssignmentDto,
   EvidenceDto,
   FeedbackDto,
@@ -33,7 +36,9 @@ import {
   ReopenDto,
   PushSubscriptionDto,
   ReplyDto,
+  TaskDto,
   ToggleTaskDto,
+  UpdateAssignmentDto,
 } from './dto';
 import { NonComplianceService } from './non-compliance.service';
 import { PushService } from './push.service';
@@ -45,6 +50,7 @@ export class AssignmentsController {
     private readonly events: AssignmentEvents,
     private readonly feedback: AssignmentFeedbackService,
     private readonly nonCompliance: NonComplianceService,
+    private readonly management: AssignmentManagementService,
   ) {}
 
   @Get()
@@ -83,6 +89,51 @@ export class AssignmentsController {
   @RequirePermissions('assignments:create')
   create(@Body() dto: CreateAssignmentDto, @CurrentUser() user: AuthUser, @ClientIp() ip: string | null) {
     return this.assignments.create(user, dto, ip);
+  }
+
+  @Put(':id')
+  @RequirePermissions('assignments:create')
+  update(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateAssignmentDto,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    return this.management.update(user, id, dto, ip);
+  }
+
+  @Post(':id/cancel')
+  @HttpCode(200)
+  @RequirePermissions('assignments:create')
+  cancel(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CancelDto,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    return this.management.cancel(user, id, dto.reason, ip);
+  }
+
+  @Post(':id/tasks')
+  @RequirePermissions('assignments:create')
+  addTask(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: TaskDto,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    return this.management.addTask(user, id, dto.title, ip);
+  }
+
+  @Delete(':id/tasks/:taskId')
+  @RequirePermissions('assignments:create')
+  removeTask(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('taskId', ParseUUIDPipe) taskId: string,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    return this.management.removeTask(user, id, taskId, ip);
   }
 
   @Post(':id/start')

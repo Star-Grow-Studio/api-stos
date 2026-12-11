@@ -34,7 +34,7 @@ export class NonComplianceService {
 
   async history(user: AuthUser, id: string) {
     await this.assignments.get(user, id);
-    const [nonCompliances, reopenings] = await Promise.all([
+    const [nonCompliances, reopenings, changes] = await Promise.all([
       this.dataSource.query(
         `SELECT n.id, n.title, n.description, n.type, n.severity, n.corrective_action AS "correctiveAction",
                 to_char(n.due_date, 'YYYY-MM-DD') AS "dueDate", n.detected_at AS "detectedAt",
@@ -56,12 +56,24 @@ export class NonComplianceService {
           ORDER BY r.created_at DESC`,
         [id],
       ),
+      this.dataSource.query(
+        `SELECT l.id, l.action, l.metadata, l.created_at AS "createdAt",
+                trim(concat(u.first_name, ' ', u.last_name)) AS "actorName"
+           FROM audit_log l
+           JOIN users u ON u.id = l.actor_id
+          WHERE l.entity_type = 'assignment' AND l.entity_id = $1
+            AND l.action IN ('assignment.edited', 'assignment.reassigned', 'assignment.cancelled',
+                             'assignment.task_added', 'assignment.task_removed')
+          ORDER BY l.created_at DESC`,
+        [id],
+      ),
     ]);
-    return { nonCompliances, reopenings };
+    return { nonCompliances, reopenings, changes };
   }
 
   async register(user: AuthUser, id: string, dto: NonComplianceDto, ip: string | null) {
     const assignment = await this.assignments.get(user, id);
+    if (assignment.status === 'cancelled') throw new ConflictException('La asignación está cancelada');
     await this.dataSource.transaction(async (tx) => {
       await tx.query(
         `INSERT INTO assignment_non_compliances
