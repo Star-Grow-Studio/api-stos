@@ -141,6 +141,9 @@ describe('Asignaciones (e2e)', () => {
     const manual = { title: 'Mal acabado', description: 'Pintura levantada', type: 'calidad', severity: 'media' };
     await http.post(`${url}/non-compliances`).set(as(employee)).send(manual).expect(403);
     await http.post(`${url}/non-compliances`).set(as(admin)).send(manual).expect(201);
+    await http.post(`${url}/non-compliances`).set(as(admin)).send({ ...manual, dueDate: '2020-01-05' }).expect(201);
+    expect(await job.remindCorrectiveOverdue()).toBeGreaterThanOrEqual(1);
+    expect(await job.remindCorrectiveOverdue()).toBe(0);
 
     await reopen('2030-02-01', employee).expect(403);
     await reopen('2020-02-01').expect(400);
@@ -148,7 +151,7 @@ describe('Asignaciones (e2e)', () => {
     expect(reopened).toMatchObject({ status: 'in_progress', dueDate: '2030-02-01', hasNonCompliance: false });
     expect(reopened.tasks).toHaveLength(2);
     const after = (await history()).body;
-    expect(after.nonCompliances).toHaveLength(2);
+    expect(after.nonCompliances).toHaveLength(3);
     expect(after.reopenings).toMatchObject([{ reason: 'Prórroga' }]);
   });
 

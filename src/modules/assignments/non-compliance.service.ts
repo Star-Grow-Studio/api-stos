@@ -161,6 +161,32 @@ export class NonComplianceService {
     return flagged.length;
   }
 
+  /** Avisa una vez cuando pasa la fecha de subsanación sin haberse resuelto. */
+  @Cron(CronExpression.EVERY_HOUR, { timeZone: TIME_ZONE })
+  async remindCorrectiveOverdue(): Promise<number> {
+    const overdue: (Overdue & { reportedBy: string | null })[] = await this.dataSource.query(
+      `WITH reminded AS (
+         UPDATE assignment_non_compliances n SET reminded_at = now()
+           FROM assignments a JOIN projects p ON p.id = a.project_id AND p.archived_at IS NULL
+          WHERE a.id = n.assignment_id AND n.resolved_at IS NULL AND n.reminded_at IS NULL
+            AND n.due_date < ${TODAY_SQL}
+         RETURNING n.assignment_id, n.reported_by
+       )
+       SELECT a.id AS "assignmentId", a.tenant_id AS "tenantId", a.assignee_id AS "assigneeId",
+              a.created_by AS "createdBy", a.number, a.title, r.reported_by AS "reportedBy"
+         FROM reminded r JOIN assignments a ON a.id = r.assignment_id`,
+    );
+    for (const a of overdue) {
+      const message = {
+        title: `Subsanación vencida en A-${String(a.number).padStart(3, '0')}`,
+        body: a.title,
+        url: `/app/assignments/${a.assignmentId}`,
+      };
+      for (const userId of new Set([a.assigneeId, a.reportedBy ?? a.createdBy])) void this.push.send(userId, message);
+    }
+    return overdue.length;
+  }
+
   private announce(user: AuthUser, a: AssignmentView, title: string, body: string) {
     this.events.publish({ tenantId: tenantOf(user), assigneeId: a.assigneeId, assignmentId: a.id, type: 'updated' });
     if (a.assigneeId !== user.userId) {
