@@ -7,12 +7,14 @@ import { AssignmentFeedbackService } from './assignment-feedback.service';
 import { AssignmentsController, PushController } from './assignments.controller';
 import { AssignmentsService } from './assignments.service';
 import { AssignmentManagementService } from './assignment-management.service';
+import { RecurrentTasksController } from './recurrent-tasks.controller';
+import { RecurrentTasksService } from './recurrent-tasks.service';
 import { NonComplianceService } from './non-compliance.service';
 import { PushService } from './push.service';
 
 @Module({
   imports: [AccessControlModule, AuditModule, FilesModule],
-  controllers: [AssignmentsController, PushController],
-  providers: [AssignmentsService, AssignmentFeedbackService, NonComplianceService, AssignmentManagementService, AssignmentEvents, PushService],
+  controllers: [AssignmentsController, PushController, RecurrentTasksController],
+  providers: [AssignmentsService, AssignmentFeedbackService, NonComplianceService, AssignmentManagementService, RecurrentTasksService, AssignmentEvents, PushService],
 })
 export class AssignmentsModule {}

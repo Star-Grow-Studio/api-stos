@@ -6,6 +6,7 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import { RecurrentTasksService } from '../src/modules/assignments/recurrent-tasks.service';
 import { NonComplianceService } from '../src/modules/assignments/non-compliance.service';
 
 /** Flujo completo de una asignación. Lo creado lleva el prefijo E2E-AS- y se elimina al terminar. */
@@ -184,6 +185,40 @@ describe('Asignaciones (e2e)', () => {
     expect(history.changes.map((c: { action: string }) => c.action)).toEqual(
       expect.arrayContaining(['assignment.edited', 'assignment.task_added', 'assignment.cancelled']),
     );
+  });
+
+  it('programa tareas recurrentes y genera una sola asignación por día', async () => {
+    const task = {
+      projectId: body().projectId,
+      assigneeId: body().assigneeId,
+      title: 'Inspección diaria',
+      estimatedMinutes: 30,
+      frequency: 'daily',
+      daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+      isActive: true,
+    };
+    const url = '/api/recurrent-tasks';
+    await http.post(url).set(as(employee)).send(task).expect(403);
+    await http.post(url).set(as(admin)).send({ ...task, daysOfWeek: [] }).expect(400);
+    const created = (await http.post(url).set(as(admin)).send(task).expect(201)).body;
+    expect(created).toMatchObject({ configured: true, todayAssignment: null });
+
+    const job = app.get(RecurrentTasksService);
+    await job.generateDue();
+    await job.generateDue();
+    const generate = () => http.post(`${url}/${created.id}/generate`).set(as(admin)).expect(200);
+    const first = (await generate()).body;
+    expect((await generate()).body.id).toBe(first.id);
+    expect(first).toMatchObject({ title: task.title, status: 'pending', dueDate: first.startDate });
+    const rows = await db.query(`SELECT count(*)::int AS n FROM assignments WHERE recurrent_task_id = $1`, [created.id]);
+    expect(rows[0].n).toBe(1);
+
+    const copy = (await http.post(`${url}/${created.id}/duplicate`).set(as(admin)).expect(201)).body;
+    expect(copy.isActive).toBe(false);
+    await http.post(`${url}/${copy.id}/generate`).set(as(admin)).expect(409);
+    await http.patch(`${url}/${created.id}`).set(as(admin)).send({ isActive: false }).expect(200);
+    for (const id of [created.id, copy.id]) await http.delete(`${url}/${id}`).set(as(admin)).expect(204);
+    await http.get(`/api/assignments/${first.id}`).set(as(admin)).expect(200);
   });
 
   it('registra novedades y respuestas', async () => {

@@ -1,6 +1,7 @@
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsDateString,
@@ -98,4 +99,23 @@ export class CancelDto {
 
 export class TaskDto {
   @Transform(trim) @IsString() @MinLength(1) @MaxLength(200) title!: string;
+}
+
+export class RecurrentTaskDto {
+  @IsUUID() projectId!: string;
+  @IsOptional() @IsUUID() areaId?: string;
+  @IsUUID() assigneeId!: string;
+  @Transform(trim) @IsString() @MinLength(2) @MaxLength(180) title!: string;
+  @IsOptional() @IsString() @MaxLength(400) description?: string;
+  @IsInt() @Min(5) @Max(10080) estimatedMinutes!: number;
+  @IsIn(['daily', 'weekly', 'monthly']) frequency!: string;
+  /** 0 = domingo. */
+  @IsOptional() @IsArray() @ArrayUnique() @IsInt({ each: true }) @Min(0, { each: true }) @Max(6, { each: true })
+  daysOfWeek?: number[];
+  @IsOptional() @IsInt() @Min(1) @Max(28) dayOfMonth?: number;
+  @IsBoolean() isActive!: boolean;
+}
+
+export class RecurrentTaskStatusDto {
+  @IsBoolean() isActive!: boolean;
 }

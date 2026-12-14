@@ -72,6 +72,22 @@ export interface AssignmentView {
   tasks: { id: string; title: string; completed: boolean }[];
 }
 
+export interface NewAssignment {
+  tenantId: string;
+  createdBy: string;
+  projectId: string;
+  areaId?: string | null;
+  assigneeId: string;
+  title: string;
+  description: string | null;
+  priority: string;
+  dueDate: string;
+  startDate?: string | null;
+  estimatedMinutes?: number | null;
+  recurrentTaskId?: string;
+  tasks: string[];
+}
+
 const SELECT = `
   SELECT a.id, 'A-' || lpad(a.number::text, 3, '0') AS code, a.title, a.description, a.priority, a.status,
          a.status IN ('pending', 'in_progress') AND a.due_date < ${TODAY_SQL} AS overdue,
@@ -175,38 +191,59 @@ export class AssignmentsService {
         ]);
         if (!area) throw new BadRequestException('El área no existe en este proyecto');
       }
-      const [row] = await tx.query(
-        `INSERT INTO assignments
-           (tenant_id, project_id, area_id, assignee_id, created_by, number, title, description, priority, due_date,
-            start_date, estimated_minutes)
-         VALUES ($1, $2, $3, $4, $5,
-                 (SELECT coalesce(max(number), 0) + 1 FROM assignments WHERE tenant_id = $1), $6, $7, $8, $9, $10, $11)
-         RETURNING id`,
-        [tenantId, dto.projectId, dto.areaId ?? null, dto.assigneeId, user.userId, dto.title,
-         dto.description?.trim() || null, dto.priority, dto.dueDate,
-         dto.startDate ?? null, dto.estimatedMinutes ?? null],
-      );
       const titles = (dto.tasks ?? []).map((t) => t.trim()).filter(Boolean);
-      for (const [position, title] of (titles.length ? titles : [dto.title]).entries()) {
-        await tx.query(`INSERT INTO assignment_tasks (assignment_id, title, position) VALUES ($1, $2, $3)`, [
-          row.id,
-          title,
-          position,
-        ]);
-      }
-      await this.log(tx, 'assignment.created', user, row.id, ip, { assigneeId: dto.assigneeId });
-      return row.id as string;
+      const newId = await this.insert(tx, {
+        ...dto,
+        tenantId,
+        createdBy: user.userId,
+        description: dto.description?.trim() || null,
+        tasks: titles.length ? titles : [dto.title],
+      });
+      await this.log(tx, 'assignment.created', user, newId, ip, { assigneeId: dto.assigneeId });
+      return newId;
     });
 
     const created = await this.get(user, id);
-    this.publish(user, created, 'created');
-    // Sin esperar: el servicio push no debe demorar la respuesta.
-    void this.push.send(created.assigneeId, {
-      title: `Nueva asignación ${created.code}`,
-      body: `${created.title} · ${created.projectName}`,
-      url: `/app/assignments/${created.id}`,
-    });
+    this.announceNew(tenantId, created);
     return created;
+  }
+
+  /** Inserta la asignación y sus tareas. Requiere el tenant bloqueado para numerar. */
+  async insert(tx: EntityManager, data: NewAssignment): Promise<string> {
+    const [row] = await tx.query(
+      `INSERT INTO assignments
+         (tenant_id, project_id, area_id, assignee_id, created_by, number, title, description, priority, due_date,
+          start_date, estimated_minutes, recurrent_task_id, occurrence_date)
+       VALUES ($1, $2, $3, $4, $5,
+               (SELECT coalesce(max(number), 0) + 1 FROM assignments WHERE tenant_id = $1),
+               $6, $7, $8, $9, $10, $11, $12, $13)
+       RETURNING id`,
+      [data.tenantId, data.projectId, data.areaId ?? null, data.assigneeId, data.createdBy, data.title,
+       data.description, data.priority, data.dueDate, data.startDate ?? null, data.estimatedMinutes ?? null,
+       data.recurrentTaskId ?? null, data.recurrentTaskId ? data.dueDate : null],
+    );
+    for (const [position, title] of data.tasks.entries()) {
+      await tx.query(`INSERT INTO assignment_tasks (assignment_id, title, position) VALUES ($1, $2, $3)`, [
+        row.id,
+        title,
+        position,
+      ]);
+    }
+    return row.id as string;
+  }
+
+  /** Avisa en vivo y por push al colaborador. */
+  announceNew(
+    tenantId: string,
+    a: { id: string; assigneeId: string; code: string; title: string; projectName: string },
+  ): void {
+    this.events.publish({ tenantId, assigneeId: a.assigneeId, assignmentId: a.id, type: 'created' });
+    // Sin esperar: el servicio push no debe demorar la respuesta.
+    void this.push.send(a.assigneeId, {
+      title: `Nueva asignación ${a.code}`,
+      body: `${a.title} · ${a.projectName}`,
+      url: `/app/assignments/${a.id}`,
+    });
   }
 
   start(user: AuthUser, id: string, ip: string | null) {
