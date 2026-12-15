@@ -39,6 +39,7 @@ import {
   TaskDto,
   ToggleTaskDto,
   UpdateAssignmentDto,
+  LocationDto,
 } from './dto';
 import { NonComplianceService } from './non-compliance.service';
 import { PushService } from './push.service';
@@ -139,8 +140,13 @@ export class AssignmentsController {
   @Post(':id/start')
   @HttpCode(200)
   @RequirePermissions('assignments:update')
-  start(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser, @ClientIp() ip: string | null) {
-    return this.assignments.start(user, id, ip);
+  start(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() location: LocationDto,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    return this.assignments.start(user, id, ip, location);
   }
 
   @Patch(':id/tasks/:taskId')
@@ -158,8 +164,13 @@ export class AssignmentsController {
   @Post(':id/complete')
   @HttpCode(200)
   @RequirePermissions('assignments:update')
-  complete(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser, @ClientIp() ip: string | null) {
-    return this.assignments.complete(user, id, ip);
+  complete(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() location: LocationDto,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    return this.assignments.complete(user, id, ip, location);
   }
 
   @Get(':id/history')
@@ -218,6 +229,12 @@ export class AssignmentsController {
     @ClientIp() ip: string | null,
   ) {
     return this.feedback.add(user, id, { comment: dto.comment, parentId }, ip);
+  }
+
+  @Get(':id/request-photos')
+  @RequirePermissions('assignments:read')
+  requestPhotos(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    return this.assignments.requestPhotos(user, id);
   }
 
   @Get(':id/evidences')

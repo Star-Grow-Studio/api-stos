@@ -9,12 +9,16 @@ import { AssignmentsService } from './assignments.service';
 import { AssignmentManagementService } from './assignment-management.service';
 import { RecurrentTasksController } from './recurrent-tasks.controller';
 import { RecurrentTasksService } from './recurrent-tasks.service';
+import { EvidenceController } from './evidence.controller';
+import { EvidenceService } from './evidence.service';
 import { NonComplianceService } from './non-compliance.service';
 import { PushService } from './push.service';
+import { RequestLinkModule } from '../requests/request-link.module';
 
 @Module({
-  imports: [AccessControlModule, AuditModule, FilesModule],
-  controllers: [AssignmentsController, PushController, RecurrentTasksController],
-  providers: [AssignmentsService, AssignmentFeedbackService, NonComplianceService, AssignmentManagementService, RecurrentTasksService, AssignmentEvents, PushService],
+  imports: [RequestLinkModule, AccessControlModule, AuditModule, FilesModule],
+  exports: [AssignmentsService],
+  controllers: [AssignmentsController, PushController, RecurrentTasksController, EvidenceController],
+  providers: [AssignmentsService, AssignmentFeedbackService, NonComplianceService, AssignmentManagementService, RecurrentTasksService, AssignmentEvents, PushService, EvidenceService],
 })
 export class AssignmentsModule {}

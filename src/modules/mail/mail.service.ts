@@ -63,6 +63,15 @@ export class MailService {
     );
   }
 
+  sendRequestLookupCode(to: string, projectName: string, code: string, ttlMinutes: number) {
+    return this.send(
+      to,
+      `Tu código para consultar solicitudes de ${projectName}`,
+      `Hola,\n\nTu código para consultar tus solicitudes es:\n\n    ${code}\n\n` +
+        `Vence en ${ttlMinutes} minutos y solo sirve una vez. Si no lo pediste, ignora este mensaje.`,
+    );
+  }
+
   private async send(to: string, subject: string, text: string) {
     if (!this.transporter) {
       this.logger.warn(`[MAIL:console] Para: ${to} | ${subject}\n${text}`);

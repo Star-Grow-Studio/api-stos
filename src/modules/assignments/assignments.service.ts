@@ -13,16 +13,17 @@ import { AuditService } from '../audit/audit.service';
 import { FilesService } from '../files/files.service';
 import type { FileTarget, UploadedFileLike } from '../files/files.types';
 import { AssignmentEvents } from './assignment-events.service';
-import type { CreateAssignmentDto, EvidenceDto } from './dto';
-import { distanceMeters } from './geo';
+import type { CreateAssignmentDto, EvidenceDto, LocationDto } from './dto';
 import { PushService } from './push.service';
 import { TODAY_SQL } from './today';
+import { attachmentScope } from '../requests/attachments';
+import { RequestLink } from '../requests/request-link.service';
+import type { RequestEvent } from '../requests/request-events.service';
+import { DEFAULT_RULES, loadRules, type OperationRules } from '../settings/operation-rules';
+import { assertOnSite } from './on-site';
 
-export const MIN_EVIDENCES = 2;
-export const MAX_EVIDENCES = 5;
 export const EVIDENCE_MAX_BYTES = 10 * 1024 * 1024;
 /** Con más imprecisión que esto no se puede saber si está en el proyecto. */
-const MAX_GPS_ERROR_M = 500;
 
 const EVIDENCE_TARGET: FileTarget = {
   entityType: 'assignment',
@@ -33,12 +34,14 @@ const EVIDENCE_TARGET: FileTarget = {
     evidences: {
       mimeTypes: ['image/jpeg', 'image/png', 'image/webp'],
       maxBytes: EVIDENCE_MAX_BYTES,
-      maxFiles: MAX_EVIDENCES,
+      maxFiles: DEFAULT_RULES.maxEvidences,
     },
   },
 };
 
 export interface AssignmentView {
+  /** Reglas vigentes de la empresa; solo en el detalle. */
+  rules?: OperationRules;
   id: string;
   code: string;
   title: string;
@@ -128,6 +131,7 @@ export class AssignmentsService {
     private readonly files: FilesService,
     private readonly events: AssignmentEvents,
     private readonly push: PushService,
+    private readonly requestLink: RequestLink,
   ) {}
 
   async memberFilter(user: AuthUser): Promise<string | null> {
@@ -149,7 +153,11 @@ export class AssignmentsService {
       [tenantOf(user), id, await this.memberFilter(user)],
     );
     if (!row) throw new NotFoundException('Asignación no encontrada');
-    return withProgress(row);
+    return { ...withProgress(row), rules: await this.rules(user) };
+  }
+
+  private rules(user: AuthUser): Promise<OperationRules> {
+    return loadRules(this.dataSource, tenantOf(user));
   }
 
   /** Colaboradores del tenant a quienes se puede asignar trabajo. */
@@ -246,7 +254,9 @@ export class AssignmentsService {
     });
   }
 
-  start(user: AuthUser, id: string, ip: string | null) {
+  async start(user: AuthUser, id: string, ip: string | null, location: LocationDto = {}) {
+    const rules = await this.rules(user);
+    if (rules.requireLocationToStart) assertOnSite(await this.own(user, id), location, rules);
     return this.execute(user, id, ip, 'assignment.started', 'pending', async (tx) => {
       await tx.query(`UPDATE assignments SET status = 'in_progress', started_at = now() WHERE id = $1`, [id]);
     });
@@ -263,8 +273,11 @@ export class AssignmentsService {
     });
   }
 
-  complete(user: AuthUser, id: string, ip: string | null) {
-    return this.execute(user, id, ip, 'assignment.completed', 'in_progress', async (tx) => {
+  async complete(user: AuthUser, id: string, ip: string | null, location: LocationDto = {}) {
+    const rules = await this.rules(user);
+    if (rules.requireLocationToComplete) assertOnSite(await this.own(user, id), location, rules);
+    let resolved: RequestEvent | null = null;
+    const assignment = await this.execute(user, id, ip, 'assignment.completed', 'in_progress', async (tx) => {
       const [{ pending }] = await tx.query(
         `SELECT count(*)::int AS pending FROM assignment_tasks WHERE assignment_id = $1 AND completed_at IS NULL`,
         [id],
@@ -274,8 +287,8 @@ export class AssignmentsService {
         `SELECT count(*)::int AS photos FROM files WHERE entity_type = 'assignment' AND entity_id = $1`,
         [id],
       );
-      if (photos < MIN_EVIDENCES) {
-        throw new ConflictException(`Sube al menos ${MIN_EVIDENCES} fotos antes de completar`);
+      if (photos < rules.minEvidences) {
+        throw new ConflictException(`Sube al menos ${rules.minEvidences} fotos antes de completar`);
       }
       await tx.query(`UPDATE assignments SET status = 'completed', completed_at = now() WHERE id = $1`, [id]);
       // Completar subsana los incumplimientos pendientes; quedan en el historial.
@@ -283,12 +296,26 @@ export class AssignmentsService {
         `UPDATE assignment_non_compliances SET resolved_at = now() WHERE assignment_id = $1 AND resolved_at IS NULL`,
         [id],
       );
+      if (rules.autoResolveRequest) resolved = await this.requestLink.resolve(tx, id, user.userId);
     });
+    this.requestLink.publish(resolved);
+    return assignment;
+  }
+
+  /** Fotos que envió el solicitante, si la asignación nació de una novedad. */
+  async requestPhotos(user: AuthUser, id: string) {
+    await this.get(user, id);
+    const tenantId = tenantOf(user);
+    const [request] = await this.dataSource.query(
+      `SELECT id FROM requests WHERE assignment_id = $1 AND tenant_id = $2`,
+      [id, tenantId],
+    );
+    return request ? this.files.list(attachmentScope(tenantId, request.id)) : [];
   }
 
   async evidences(user: AuthUser, id: string) {
     await this.get(user, id);
-    return this.files.list(this.scope(user, id));
+    return this.files.list(this.evidenceScope(user, id));
   }
 
   async addEvidence(
@@ -300,22 +327,10 @@ export class AssignmentsService {
   ) {
     const assignment = await this.own(user, id);
     if (assignment.status !== 'in_progress') throw new ConflictException('Toma la asignación antes de subir fotos');
-    if (assignment.latitude === null || assignment.longitude === null) {
-      throw new ConflictException('El proyecto no tiene ubicación definida');
-    }
-    if (dto.accuracy > MAX_GPS_ERROR_M) {
-      throw new ForbiddenException('La señal GPS es muy imprecisa. Inténtalo de nuevo al aire libre');
-    }
-    const distance = Math.round(
-      distanceMeters(assignment.latitude, assignment.longitude, dto.latitude, dto.longitude),
-    );
-    if (distance > assignment.radiusMeters) {
-      throw new ForbiddenException(
-        `Estás a ${distance} m del proyecto; debes estar a menos de ${assignment.radiusMeters} m`,
-      );
-    }
+    const rules = await this.rules(user);
+    const distance = assertOnSite(assignment, dto, rules);
     const [view] = await this.files.upload(
-      this.scope(user, id),
+      this.evidenceScope(user, id, rules.maxEvidences),
       file ? [file] : [],
       {
         latitude: String(dto.latitude),
@@ -330,8 +345,10 @@ export class AssignmentsService {
     return view;
   }
 
-  private scope(user: AuthUser, id: string) {
-    return { tenantId: tenantOf(user), target: EVIDENCE_TARGET, entityId: id, collection: 'evidences' };
+  evidenceScope(user: AuthUser, id: string, maxFiles: number = DEFAULT_RULES.maxEvidences) {
+    const evidences = { ...EVIDENCE_TARGET.collections.evidences, maxFiles };
+    const target: FileTarget = { ...EVIDENCE_TARGET, collections: { evidences } };
+    return { tenantId: tenantOf(user), target, entityId: id, collection: 'evidences' };
   }
 
   private async own(user: AuthUser, id: string): Promise<AssignmentView> {

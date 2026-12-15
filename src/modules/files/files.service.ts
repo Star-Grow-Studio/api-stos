@@ -59,7 +59,8 @@ export class FilesService {
     scope: Scope,
     files: readonly UploadedFileLike[],
     metadata: FileMetadata,
-    actor: AuthUser,
+    /** `userId` nulo: carga anónima desde un portal público. */
+    actor: { userId: string | null },
     ip: string | null,
   ): Promise<FileView[]> {
     const rules = this.rulesOf(scope);

@@ -42,6 +42,13 @@ export class ToggleTaskDto {
   @IsBoolean() completed!: boolean;
 }
 
+/** Posición del dispositivo; solo se exige si la empresa lo configura. */
+export class LocationDto {
+  @IsOptional() @IsLatitude() latitude?: number;
+  @IsOptional() @IsLongitude() longitude?: number;
+  @IsOptional() @IsNumber() @Min(0) accuracy?: number;
+}
+
 /** Llega como `multipart/form-data`: los números vienen en texto. */
 export class EvidenceDto {
   @Type(() => Number) @IsLatitude() latitude!: number;
@@ -118,4 +125,13 @@ export class RecurrentTaskDto {
 
 export class RecurrentTaskStatusDto {
   @IsBoolean() isActive!: boolean;
+}
+
+export class CorrectionsDto {
+  @Transform(trim) @IsString() @MinLength(2) @MaxLength(2000) reason!: string;
+  @IsOptional() @IsDateString({ strict: true }) @Matches(/^\d{4}-\d{2}-\d{2}$/) dueDate?: string;
+}
+
+export class EvidenceCommentDto {
+  @Transform(trim) @IsString() @MinLength(1) @MaxLength(1000) content!: string;
 }

@@ -11,7 +11,7 @@ export interface FileRow {
   mimeType: string;
   sizeBytes: number;
   metadata: FileMetadata;
-  uploadedBy: string;
+  uploadedBy: string | null;
   createdAt: Date;
   storageKey: string;
 }
@@ -19,7 +19,7 @@ export interface FileRow {
 export interface NewFile {
   id: string;
   collection: string;
-  uploadedBy: string;
+  uploadedBy: string | null;
   storageKey: string;
   fileName: string;
   mimeType: string;

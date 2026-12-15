@@ -9,6 +9,7 @@ import { AssignmentsService, type AssignmentView } from './assignments.service';
 import type { NonComplianceDto, ReopenDto } from './dto';
 import { PushService } from './push.service';
 import { TIME_ZONE, TODAY_SQL, today } from './today';
+import { RequestLink } from '../requests/request-link.service';
 
 interface Overdue {
   assignmentId: string;
@@ -30,6 +31,7 @@ export class NonComplianceService {
     private readonly audit: AuditService,
     private readonly events: AssignmentEvents,
     private readonly push: PushService,
+    private readonly requestLink: RequestLink,
   ) {}
 
   async history(user: AuthUser, id: string) {
@@ -100,7 +102,7 @@ export class NonComplianceService {
       throw new ConflictException('Solo se reabren asignaciones vencidas, cerradas o con incumplimiento');
     }
 
-    await this.dataSource.transaction(async (tx) => {
+    const request = await this.dataSource.transaction(async (tx) => {
       await tx.query(
         `INSERT INTO assignment_reopenings
            (assignment_id, reason, previous_due_date, new_due_date, previous_completed_at, reopened_by)
@@ -120,7 +122,9 @@ export class NonComplianceService {
         [id],
       );
       await this.audit.log(this.entry('assignment.reopened', user, id, ip), tx);
+      return this.requestLink.reopen(tx, id, user.userId);
     });
+    this.requestLink.publish(request);
     this.announce(user, assignment, `${assignment.code} reabierta`, dto.reason);
     return this.assignments.get(user, id);
   }

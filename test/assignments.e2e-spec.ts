@@ -6,6 +6,7 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import { useDefaultRules } from './demo-rules';
 import { RecurrentTasksService } from '../src/modules/assignments/recurrent-tasks.service';
 import { NonComplianceService } from '../src/modules/assignments/non-compliance.service';
 
@@ -17,6 +18,7 @@ describe('Asignaciones (e2e)', () => {
   let app: INestApplication;
   let http: ReturnType<typeof request>;
   let db: DataSource;
+  let restoreRules: () => Promise<unknown>;
   let admin: string;
   let employee: string;
   let employeeId: string;
@@ -50,6 +52,7 @@ describe('Asignaciones (e2e)', () => {
     await app.init();
     http = request(app.getHttpServer());
     db = app.get(DataSource);
+    restoreRules = await useDefaultRules(db);
     admin = await login('admin@demo.local');
     employee = await login('employee@demo.local');
     [{ id: employeeId }] = await db.query(`SELECT id FROM users WHERE email = 'employee@demo.local'`);
@@ -69,6 +72,7 @@ describe('Asignaciones (e2e)', () => {
     await db.query(`DELETE FROM files WHERE ${where}`, [projectId]);
     await Promise.all(stored.map((r: { storage_key: string }) => rm(join(dir, r.storage_key), { force: true })));
     await db.query(`DELETE FROM projects WHERE id = $1`, [projectId]);
+    await restoreRules();
     await app.close();
   });
 

@@ -34,7 +34,7 @@ export interface FileView {
   mimeType: string;
   sizeBytes: number;
   metadata: FileMetadata;
-  uploadedBy: string;
+  uploadedBy: string | null;
   createdAt: Date;
   /** URL firmada y temporal, relativa a la raíz de la API. */
   url: string;

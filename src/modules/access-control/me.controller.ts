@@ -1,8 +1,9 @@
-import { Controller, Get, UnauthorizedException } from '@nestjs/common';
+import { Body, Controller, Get, Patch, UnauthorizedException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
 import { AllowPendingPasswordChange, AuthOnly, CurrentUser } from '../../common/auth/decorators';
 import { AccessService } from './access.service';
+import { UpdateProfileDto } from './me.dto';
 
 interface ProfileRow {
   id: string;
@@ -10,6 +11,12 @@ interface ProfileRow {
   firstName: string;
   lastName: string;
   mustChangePassword: boolean;
+  phone: string | null;
+  jobTitle: string | null;
+  specialty: string | null;
+  location: string | null;
+  avatarUrl: string | null;
+  createdAt: Date;
 }
 
 interface RoleRow {
@@ -18,6 +25,8 @@ interface RoleRow {
   tenantId?: string;
   tenantName?: string;
   tenantSlug?: string;
+  tenantLogoUrl?: string | null;
+  joinedAt?: Date;
 }
 
 @Controller('me')
@@ -38,7 +47,8 @@ export class MeController {
   async me(@CurrentUser() user: AuthUser) {
     const [profile] = (await this.dataSource.query(
       `SELECT id, email, first_name AS "firstName", last_name AS "lastName",
-              must_change_password AS "mustChangePassword"
+              must_change_password AS "mustChangePassword", phone, job_title AS "jobTitle",
+              specialty, location, avatar_url AS "avatarUrl", created_at AS "createdAt"
          FROM users WHERE id = $1 AND status = 'active'`,
       [user.userId],
     )) as ProfileRow[];
@@ -52,9 +62,34 @@ export class MeController {
       role: role ? { code: role.code, name: role.name } : null,
       tenant:
         role?.tenantId != null
-          ? { id: role.tenantId, name: role.tenantName, slug: role.tenantSlug }
+          ? { id: role.tenantId, name: role.tenantName, slug: role.tenantSlug, logoUrl: role.tenantLogoUrl }
           : null,
+      joinedAt: role?.joinedAt ?? profile.createdAt,
     };
+  }
+
+  /** Cada quien edita sus propios datos; el correo y el rol no se cambian aquí. */
+  @AuthOnly()
+  @Patch()
+  async update(@Body() dto: UpdateProfileDto, @CurrentUser() user: AuthUser) {
+    await this.dataSource.query(
+      `UPDATE users
+          SET first_name = $2, last_name = $3, phone = $4, job_title = $5, specialty = $6, location = $7,
+              avatar_url = CASE WHEN $8::text IS NULL THEN avatar_url ELSE nullif($8, '') END,
+              updated_at = now()
+        WHERE id = $1`,
+      [
+        user.userId,
+        dto.firstName,
+        dto.lastName,
+        dto.phone || null,
+        dto.jobTitle || null,
+        dto.specialty || null,
+        dto.location || null,
+        dto.avatarUrl ?? null,
+      ],
+    );
+    return this.me(user);
   }
 
   @AuthOnly()
@@ -82,10 +117,12 @@ export class MeController {
 
     if (user.ctx === 'tenant' && user.tenantId) {
       const [row] = (await this.dataSource.query(
-        `SELECT r.code, r.name, t.id AS "tenantId", t.name AS "tenantName", t.slug AS "tenantSlug"
+        `SELECT r.code, r.name, t.id AS "tenantId", t.name AS "tenantName", t.slug AS "tenantSlug",
+                ts.logo_url AS "tenantLogoUrl", tu.created_at AS "joinedAt"
            FROM tenant_users tu
            JOIN roles r   ON r.id = tu.role_id
            JOIN tenants t ON t.id = tu.tenant_id
+           LEFT JOIN tenant_settings ts ON ts.tenant_id = t.id
           WHERE tu.user_id = $1 AND tu.tenant_id = $2`,
         [user.userId, user.tenantId],
       )) as RoleRow[];

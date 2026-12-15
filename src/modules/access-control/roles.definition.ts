@@ -44,11 +44,10 @@ export const ROLES = [
       'evidence:access',
       'evidence:read',
       'evidence:review',
-      'employees:access',
-      'employees:read',
       'requests:access',
       'requests:read',
       'requests:manage',
+      'requests:convert',
     ],
   },
   {
