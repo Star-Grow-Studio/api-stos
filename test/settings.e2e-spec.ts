@@ -110,6 +110,7 @@ describe('Configuración (e2e)', () => {
       requireLocationToStart: true,
       requireLocationToComplete: true,
       autoResolveRequest: true,
+      autoApproveEvidence: true,
     };
     await http.put('/api/settings/operations').set(as(employee)).send(rules).expect(403);
     await http.put('/api/settings/operations').set(as(admin)).send({ ...rules, minEvidences: 2 }).expect(400);

@@ -19,6 +19,8 @@ import { MembersModule } from './modules/members/members.module';
 import { ProjectsModule } from './modules/projects/projects.module';
 import { AssignmentsModule } from './modules/assignments/assignments.module';
 import { RequestsModule } from './modules/requests/requests.module';
+import { ReportsModule } from './modules/reports/reports.module';
+import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { SettingsModule } from './modules/settings/settings.module';
 
 @Module({
@@ -28,6 +30,7 @@ import { SettingsModule } from './modules/settings/settings.module';
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 100 }]),
     AccessControlModule, UsersModule, TenantsModule, PlansModule, AuthModule, AuditModule, MembersModule, ProjectsModule, AssignmentsModule, RequestsModule,
     SettingsModule,
+    DashboardModule, ReportsModule,
     ScheduleModule.forRoot()
   ],
   controllers: [DemoController], // temporal: bórralo cuando haya módulos reales

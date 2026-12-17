@@ -1,9 +1,16 @@
 import { Transform } from 'class-transformer';
-import { IsOptional, IsString, Matches, MaxLength, MinLength, ValidateIf } from 'class-validator';
+import { IsObject, IsOptional, IsString, Matches, MaxLength, MinLength, ValidateIf } from 'class-validator';
 
 import { IMAGE_DATA_URL, IMAGE_MAX_LENGTH } from '../settings/dto';
 
 const trim = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
+
+export class PreferencesDto {
+  @IsString() locale!: string;
+  @IsString() @MaxLength(60) timezone!: string;
+  @IsString() dateFormat!: string;
+  @IsObject() notifications!: Record<string, unknown>;
+}
 
 export class UpdateProfileDto {
   @Transform(trim) @IsString() @MinLength(1) @MaxLength(120) firstName!: string;

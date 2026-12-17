@@ -4,8 +4,31 @@ import { DataSource } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
 import { tenantOf } from '../../common/auth/tenant-of';
 import { AuditService } from '../audit/audit.service';
-import type { OperationRulesDto, UpdateOrganizationDto } from './dto';
+import type { OperationRulesDto, ReportOptionsDto, UpdateOrganizationDto } from './dto';
 import { loadRules, type OperationRules } from './operation-rules';
+import {
+  FREQUENCIES,
+  loadReportOptions,
+  REPORT_SECTIONS,
+  REPORT_TYPES,
+  type ReportOptions,
+  type ReportSchedule,
+} from './report-options';
+
+function validSchedule(input: unknown): ReportSchedule {
+  const { frequency, day, format, perProject } = (input ?? {}) as Partial<ReportSchedule>;
+  const last = frequency === 'weekly' ? 7 : 28;
+  if (
+    !FREQUENCIES.includes(frequency!) ||
+    !Number.isInteger(day) ||
+    day! < 1 ||
+    (frequency !== 'off' && frequency !== 'biweekly' && day! > last) ||
+    (format !== 'PDF' && format !== 'EXCEL')
+  ) {
+    throw new BadRequestException('Revisa la programación de los informes');
+  }
+  return { frequency: frequency!, day: day!, format, perProject: perProject === true };
+}
 
 @Injectable()
 export class SettingsService {
@@ -79,6 +102,36 @@ export class SettingsService {
       await this.audit.log({ ...this.entry('operations.updated', user, ip), metadata: { ...dto } }, tx);
     });
     return this.rules(tenantId);
+  }
+
+  reportOptions(tenantId: string): Promise<ReportOptions> {
+    return loadReportOptions(this.dataSource, tenantId);
+  }
+
+  async updateReportOptions(user: AuthUser, dto: ReportOptionsDto, ip: string | null): Promise<ReportOptions> {
+    // Solo se guardan secciones que existen, en el orden del informe.
+    const sections = Object.fromEntries(
+      REPORT_TYPES.map((type) => {
+        const chosen = Array.isArray(dto.sections[type]) ? dto.sections[type] : [];
+        const valid = REPORT_SECTIONS[type].filter((s) => chosen.includes(s));
+        if (!valid.length) throw new BadRequestException('Cada informe necesita al menos una sección');
+        return [type, valid];
+      }),
+    );
+    const schedules = Object.fromEntries(
+      REPORT_TYPES.map((type) => [type, validSchedule(dto.schedules[type])]),
+    );
+    const options = { ...dto, sections, schedules, signatures: dto.signatures.map((s) => s.trim()).filter(Boolean) };
+    const tenantId = tenantOf(user);
+    await this.dataSource.transaction(async (tx) => {
+      await tx.query(
+        `INSERT INTO tenant_settings (tenant_id, reports) VALUES ($1, $2)
+         ON CONFLICT (tenant_id) DO UPDATE SET reports = excluded.reports`,
+        [tenantId, JSON.stringify(options)],
+      );
+      await this.audit.log(this.entry('report_options.updated', user, ip), tx);
+    });
+    return this.reportOptions(tenantId);
   }
 
   private entry(action: string, user: AuthUser, ip: string | null) {

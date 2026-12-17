@@ -155,6 +155,7 @@ export class NonComplianceService {
     for (const a of flagged) {
       this.events.publish({ ...a, type: 'updated' });
       const message = {
+        category: 'alerts' as const,
         title: `Incumplimiento en A-${String(a.number).padStart(3, '0')}`,
         body: `Plazo vencido: ${a.title}`,
         url: `/app/assignments/${a.assignmentId}`,
@@ -182,6 +183,7 @@ export class NonComplianceService {
     );
     for (const a of overdue) {
       const message = {
+        category: 'alerts' as const,
         title: `Subsanación vencida en A-${String(a.number).padStart(3, '0')}`,
         body: a.title,
         url: `/app/assignments/${a.assignmentId}`,
@@ -194,7 +196,7 @@ export class NonComplianceService {
   private announce(user: AuthUser, a: AssignmentView, title: string, body: string) {
     this.events.publish({ tenantId: tenantOf(user), assigneeId: a.assigneeId, assignmentId: a.id, type: 'updated' });
     if (a.assigneeId !== user.userId) {
-      void this.push.send(a.assigneeId, { title, body: body.slice(0, 120), url: `/app/assignments/${a.id}` });
+      void this.push.send(a.assigneeId, { category: 'alerts', title, body: body.slice(0, 120), url: `/app/assignments/${a.id}` });
     }
   }
 

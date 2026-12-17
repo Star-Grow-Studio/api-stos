@@ -248,6 +248,7 @@ export class AssignmentsService {
     this.events.publish({ tenantId, assigneeId: a.assigneeId, assignmentId: a.id, type: 'created' });
     // Sin esperar: el servicio push no debe demorar la respuesta.
     void this.push.send(a.assigneeId, {
+      category: 'assignments',
       title: `Nueva asignación ${a.code}`,
       body: `${a.title} · ${a.projectName}`,
       url: `/app/assignments/${a.id}`,
@@ -296,10 +297,44 @@ export class AssignmentsService {
         `UPDATE assignment_non_compliances SET resolved_at = now() WHERE assignment_id = $1 AND resolved_at IS NULL`,
         [id],
       );
+      // Sin autor = aprobada por el sistema. Si se habían pedido correcciones, hace falta una foto posterior.
+      if (rules.autoApproveEvidence) {
+        await tx.query(
+          `INSERT INTO evidence_reviews (assignment_id, status)
+           SELECT $1::uuid, 'approved'
+            WHERE EXISTS (SELECT 1 FROM files WHERE entity_type = 'assignment' AND entity_id = $1::uuid
+                             AND collection = 'evidences')
+           ON CONFLICT (assignment_id) DO UPDATE
+              SET status = 'approved', note = NULL, deadline = NULL, reviewed_by = NULL, reviewed_at = now()
+            WHERE evidence_reviews.status <> 'rejected'
+               OR EXISTS (SELECT 1 FROM files WHERE entity_type = 'assignment' AND entity_id = $1::uuid
+                             AND collection = 'evidences' AND created_at > evidence_reviews.reviewed_at)`,
+          [id],
+        );
+      }
       if (rules.autoResolveRequest) resolved = await this.requestLink.resolve(tx, id, user.userId);
     });
     this.requestLink.publish(resolved);
+    await this.announceCompleted(user, assignment.id);
     return assignment;
+  }
+
+  /** Quien la creó se entera de que ya hay evidencias para ver. */
+  private async announceCompleted(user: AuthUser, id: string) {
+    const [a] = await this.dataSource.query(
+      `SELECT a.created_by AS "createdBy", a.number, a.title,
+              (SELECT count(*)::int FROM files f WHERE f.entity_type = 'assignment' AND f.entity_id = a.id
+                  AND f.collection = 'evidences') AS photos
+         FROM assignments a WHERE a.id = $1`,
+      [id],
+    );
+    if (a.createdBy === user.userId) return;
+    void this.push.send(a.createdBy, {
+      category: 'evidence',
+      title: `A-${String(a.number).padStart(3, '0')} completada`,
+      body: `${a.title} · ${a.photos} foto(s) de evidencia`,
+      url: `/app/assignments/${id}`,
+    });
   }
 
   /** Fotos que envió el solicitante, si la asignación nació de una novedad. */

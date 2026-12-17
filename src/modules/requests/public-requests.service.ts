@@ -4,6 +4,7 @@ import { DataSource } from 'typeorm';
 import { FilesService } from '../files/files.service';
 import type { UploadedFileLike } from '../files/files.types';
 import { detectImageMime } from '../files/image-sniffer';
+import { PushService } from '../assignments/push.service';
 import { MailService } from '../mail/mail.service';
 import { attachmentScope } from './attachments';
 import type { CreateRequestDto } from './dto';
@@ -28,6 +29,7 @@ export class PublicRequestsService {
     private readonly files: FilesService,
     private readonly mail: MailService,
     private readonly events: RequestEvents,
+    private readonly push: PushService,
   ) {}
 
   async portal(slug: string) {
@@ -75,7 +77,29 @@ export class PublicRequestsService {
     }
     // Con los adjuntos ya guardados.
     this.events.publish({ tenantId: portal.tenantId, requestId: id, userIds: [], isPublic: true });
+    void this.announce(portal.tenantId, id, portal.projectName, dto.description);
     return { radicado: code, trackingToken: token };
+  }
+
+  /** Avisa a quienes gestionan novedades. */
+  private async announce(tenantId: string, id: string, projectName: string, description: string) {
+    try {
+      const rows: { id: string }[] = await this.dataSource.query(
+        `SELECT tu.user_id AS id FROM tenant_users tu
+           JOIN roles r ON r.id = tu.role_id AND r.code IN ('tenant_admin', 'team_lead')
+          WHERE tu.tenant_id = $1 AND tu.status = 'active'`,
+        [tenantId],
+      );
+      const message = {
+        category: 'requests' as const,
+        title: `Nueva novedad en ${projectName}`,
+        body: description.slice(0, 120),
+        url: `/app/requests/${id}`,
+      };
+      await Promise.all(rows.map((row) => this.push.send(row.id, message)));
+    } catch (error) {
+      this.logger.warn(`No se avisó la novedad: ${(error as Error).message}`);
+    }
   }
 
   /** Responde igual exista o no el correo, para no revelar quién ha escrito. */

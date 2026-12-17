@@ -35,6 +35,7 @@ export class MembersService {
     this.filters(w, tenantId, q);
     const self = w.push(actor.userId);
     const role = w.push(actorRoleId);
+    const tenant = w.push(tenantId);
     const limit = w.push(q.limit);
     const offset = w.push(q.offset);
 
@@ -45,10 +46,9 @@ export class MembersService {
               (u.id = ${self}) AS "isSelf",
               -- la UI usa este flag para habilitar o no las acciones
               (u.id <> ${self} AND NOT EXISTS (
-                 SELECT 1 FROM role_permissions t
-                  WHERE t.role_id = tu.role_id
-                    AND NOT EXISTS (SELECT 1 FROM role_permissions a
-                                     WHERE a.role_id = ${role} AND a.permission_id = t.permission_id)
+                 SELECT 1 FROM tenant_role_permissions(${tenant}, tu.role_id) t
+                  WHERE NOT EXISTS (SELECT 1 FROM tenant_role_permissions(${tenant}, ${role}) a
+                                     WHERE a.permission_id = t.permission_id)
               )) AS manageable
          FROM tenant_users tu
          JOIN users u ON u.id = tu.user_id
@@ -69,12 +69,11 @@ export class MembersService {
          FROM roles r
         WHERE r.scope = 'tenant' AND r.is_active
           AND NOT EXISTS (
-            SELECT 1 FROM role_permissions t
-             WHERE t.role_id = r.id
-               AND NOT EXISTS (SELECT 1 FROM role_permissions a
-                                WHERE a.role_id = $1 AND a.permission_id = t.permission_id))
+            SELECT 1 FROM tenant_role_permissions($2, r.id) t
+             WHERE NOT EXISTS (SELECT 1 FROM tenant_role_permissions($2, $1) a
+                                WHERE a.permission_id = t.permission_id))
         ORDER BY r.name`,
-      [actorRoleId],
+      [actorRoleId, tenantId],
     );
   }
 
@@ -86,11 +85,11 @@ export class MembersService {
       const actorRoleId = await this.policy.requireActorRole(tx, tenantId, actor.userId);
       const target = await this.loadTarget(tx, tenantId, targetUserId);
       this.assertNotSelf(actor, targetUserId);
-      await this.policy.assertCanManage(tx, actorRoleId, target.roleId);
+      await this.policy.assertCanManage(tx, tenantId, actorRoleId, target.roleId);
 
       const next = await this.policy.findTenantRole(tx, roleCode);
       if (next.id === target.roleId) return { changed: false, roleCode: next.code, roleName: next.name };
-      await this.policy.assertCanAssign(tx, actorRoleId, next.id);
+      await this.policy.assertCanAssign(tx, tenantId, actorRoleId, next.id);
 
       if (target.status === 'active' && target.roleCode === 'tenant_admin' && next.code !== 'tenant_admin') {
         await this.policy.assertNotLastAdmin(tx, tenantId, targetUserId);
@@ -115,7 +114,7 @@ export class MembersService {
       const actorRoleId = await this.policy.requireActorRole(tx, tenantId, actor.userId);
       const target = await this.loadTarget(tx, tenantId, targetUserId);
       this.assertNotSelf(actor, targetUserId);
-      await this.policy.assertCanManage(tx, actorRoleId, target.roleId);
+      await this.policy.assertCanManage(tx, tenantId, actorRoleId, target.roleId);
       if (target.status !== 'active') throw new ConflictException('El usuario ya está inactivo');
       if (target.roleCode === 'tenant_admin') await this.policy.assertNotLastAdmin(tx, tenantId, targetUserId);
 
@@ -142,7 +141,7 @@ export class MembersService {
       const actorRoleId = await this.policy.requireActorRole(tx, tenantId, actor.userId);
       const target = await this.loadTarget(tx, tenantId, targetUserId);
       this.assertNotSelf(actor, targetUserId);
-      await this.policy.assertCanManage(tx, actorRoleId, target.roleId);
+      await this.policy.assertCanManage(tx, tenantId, actorRoleId, target.roleId);
       if (target.status !== 'inactive') throw new ConflictException('El usuario no está inactivo');
 
       await this.policy.assertSeatAvailable(tx, tenantId, true);

@@ -127,7 +127,7 @@ export class InvitationsService {
     const inv = await this.dataSource.transaction(async (tx) => {
       const actorRoleId = await this.policy.requireActorRole(tx, tenantId, actor.userId);
       const role = await this.policy.findTenantRole(tx, dto.roleCode);
-      await this.policy.assertCanAssign(tx, actorRoleId, role.id);
+      await this.policy.assertCanAssign(tx, tenantId, actorRoleId, role.id);
 
       const created = await this.create(tx, { tenantId, email: dto.email, roleId: role.id, invitedBy: actor.userId });
       await this.audit.log({
@@ -172,7 +172,7 @@ export class InvitationsService {
         [id, tenantId],
       );
       if (!inv) throw new NotFoundException('Invitación no encontrada');
-      await this.policy.assertCanAssign(tx, actorRoleId, inv.roleId);
+      await this.policy.assertCanAssign(tx, tenantId, actorRoleId, inv.roleId);
       if (inv.cooling) {
         throw new HttpException(
           { message: 'Espera un minuto antes de reenviar', code: 'RESEND_COOLDOWN' },
@@ -209,7 +209,7 @@ export class InvitationsService {
         [id, tenantId],
       );
       if (!inv) throw new NotFoundException('Invitación no encontrada');
-      await this.policy.assertCanAssign(tx, actorRoleId, inv.roleId);
+      await this.policy.assertCanAssign(tx, tenantId, actorRoleId, inv.roleId);
 
       await tx.query(`UPDATE invitations SET revoked_at = now() WHERE id = $1`, [id]);
       await this.audit.log({

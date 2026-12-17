@@ -108,6 +108,7 @@ export class AssignmentFeedbackService {
     const recipient = isAssignee ? await this.creatorOf(assignmentId) : assignment.assigneeId;
     if (recipient !== user.userId) {
       void this.push.send(recipient, {
+        category: 'assignments',
         title: `${entry.parentId ? 'Respuesta' : 'Novedad'} en ${assignment.code}`,
         body: entry.comment.slice(0, 120),
         url: `/app/assignments/${assignmentId}`,

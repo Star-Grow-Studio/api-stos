@@ -8,10 +8,12 @@ export class MailService {
   private readonly transporter: Transporter | null;
   private readonly from: string;
   private readonly appName: string;
+  private readonly appUrl: string;
 
   constructor(config: ConfigService) {
     this.from = config.getOrThrow<string>('MAIL_FROM');
     this.appName = config.getOrThrow<string>('APP_NAME');
+    this.appUrl = config.get<string>('APP_URL') ?? '';
 
     if (config.get<string>('MAIL_DRIVER') === 'smtp') {
       const port = config.getOrThrow<number>('SMTP_PORT');
@@ -69,6 +71,15 @@ export class MailService {
       `Tu código para consultar solicitudes de ${projectName}`,
       `Hola,\n\nTu código para consultar tus solicitudes es:\n\n    ${code}\n\n` +
         `Vence en ${ttlMinutes} minutos y solo sirve una vez. Si no lo pediste, ignora este mensaje.`,
+    );
+  }
+
+  sendNotice(to: string, title: string, body: string, path: string) {
+    return this.send(
+      to,
+      `${title} · ${this.appName}`,
+      `${body}\n\n    ${this.appUrl}${path}\n\n` +
+        `Puedes cambiar qué avisos recibes en Configuración → Preferencias.`,
     );
   }
 

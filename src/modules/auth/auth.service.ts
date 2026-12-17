@@ -9,7 +9,7 @@ import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import { createHash, randomBytes } from 'crypto';
 import * as argon2 from 'argon2';
-import { EntityManager, IsNull, Repository } from 'typeorm';
+import { EntityManager, IsNull, Not, Repository } from 'typeorm';
 import {
   AuthUser,
   JwtPayload,
@@ -17,7 +17,9 @@ import {
 } from '../../common/auth/auth-user';
 import { UsersService } from '../users/users.service';
 import { TenantsService } from '../tenants/tenants.service';
+import { clientContext } from '../../common/client-context';
 import { RefreshTokenEntity } from './entities/refresh-token.entity';
+import { TwoFactorService } from './two-factor.service';
 import { LoginDto, SelectContextDto } from './dto';
 
 export type ContextOption =
@@ -37,6 +39,7 @@ export class AuthService implements OnModuleInit {
     private readonly config: ConfigService,
     @InjectRepository(RefreshTokenEntity)
     private readonly sessions: Repository<RefreshTokenEntity>,
+    private readonly twoFactor: TwoFactorService,
   ) {}
 
   async onModuleInit() {
@@ -53,7 +56,39 @@ export class AuthService implements OnModuleInit {
     if (!user || !valid || user.status !== 'active') {
       throw new UnauthorizedException('Credenciales inválidas');
     }
+    if (await this.twoFactor.isEnabled(user.id)) {
+      return { twoFactorChallenge: await this.twoFactor.challenge(user.id) };
+    }
     return this.openSession(user);
+  }
+
+  async loginWithCode(challenge: string, code: string) {
+    return this.openSessionForUserId(await this.twoFactor.verify(challenge, code));
+  }
+
+  listSessions(user: AuthUser) {
+    return this.sessions.query(
+      `SELECT id, user_agent AS "userAgent", ip, created_at AS "lastActiveAt", id = $2 AS current
+         FROM refresh_tokens
+        WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now()
+        ORDER BY (id = $2) DESC, created_at DESC LIMIT 50`,
+      [user.userId, user.sessionId],
+    );
+  }
+
+  async revokeOwnSession(user: AuthUser, id: string): Promise<boolean> {
+    const result = await this.sessions.update(
+      { id, userId: user.userId, revokedAt: IsNull() },
+      { revokedAt: new Date(), closedByUser: true },
+    );
+    return !!result.affected;
+  }
+
+  async revokeOtherSessions(user: AuthUser): Promise<void> {
+    await this.sessions.update(
+      { userId: user.userId, id: Not(user.sessionId), revokedAt: IsNull() },
+      { revokedAt: new Date(), closedByUser: true },
+    );
   }
 
   async selectContext(user: AuthUser, dto: SelectContextDto) {
@@ -81,6 +116,9 @@ export class AuthService implements OnModuleInit {
       where: { tokenHash: sha256(rawToken) },
     });
     if (!row || row.expiresAt < new Date()) throw new UnauthorizedException();
+
+    // Cerrada a propósito desde otro dispositivo: se rechaza sin tumbar las demás.
+    if (row.closedByUser) throw new UnauthorizedException();
 
     // Revocación atómica: si dos peticiones usan el mismo token, solo una gana
     const res = await this.sessions.update(
@@ -158,6 +196,8 @@ export class AuthService implements OnModuleInit {
         context,
         tokenHash: sha256(raw),
         expiresAt: new Date(Date.now() + days * 86_400_000),
+        userAgent: clientContext.getStore()?.userAgent?.slice(0, 300) ?? null,
+        ip: clientContext.getStore()?.ip?.slice(0, 64) ?? null,
       }),
     );
 

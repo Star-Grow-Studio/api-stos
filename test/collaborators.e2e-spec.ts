@@ -138,4 +138,27 @@ describe('Colaboradores y evidencias (e2e)', () => {
     expect(after.body.status).toBe('pending');
     expect(after.body.photos).toHaveLength(2);
   });
+
+  it('completar aprueba las evidencias, salvo que falte la foto pedida', async () => {
+    const id = await withPhoto();
+    const photo = () =>
+      http.post(`/api/assignments/${id}/evidences`).set(as(employee))
+        .field('latitude', AT.latitude).field('longitude', AT.longitude).field('accuracy', 10)
+        .attach('file', PNG, 'otra.png').expect(201);
+    const complete = () => http.post(`/api/assignments/${id}/complete`).set(as(employee)).send({}).expect(200);
+    const evidence = async () => (await http.get(`/api/evidence/${id}`).set(as(admin)).expect(200)).body;
+
+    await photo();
+    const detail = await http.get(`/api/assignments/${id}`).set(as(employee)).expect(200);
+    for (const task of detail.body.tasks) {
+      await http.patch(`/api/assignments/${id}/tasks/${task.id}`).set(as(employee)).send({ completed: true }).expect(200);
+    }
+    expect((await evidence()).status).toBe('pending');
+    await complete();
+    expect(await evidence()).toMatchObject({ status: 'approved', reviewedBy: '' });
+
+    await http.post(`/api/evidence/${id}/corrections`).set(as(admin)).send({ reason: 'Foto tapada' }).expect(200);
+    await complete();
+    expect((await evidence()).status).toBe('rejected');
+  });
 });

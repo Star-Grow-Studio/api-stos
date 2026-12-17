@@ -12,6 +12,8 @@ export interface OperationRules {
   requireLocationToComplete: boolean;
   /** Completar la asignación deja resuelta la novedad que la originó. */
   autoResolveRequest: boolean;
+  /** Completar la asignación aprueba sus evidencias; se revisan solo para pedir correcciones. */
+  autoApproveEvidence: boolean;
 }
 
 export const DEFAULT_RULES: Readonly<OperationRules> = {
@@ -21,6 +23,7 @@ export const DEFAULT_RULES: Readonly<OperationRules> = {
   requireLocationToStart: false,
   requireLocationToComplete: false,
   autoResolveRequest: true,
+  autoApproveEvidence: true,
 };
 
 /** Lo que la empresa no haya cambiado conserva el valor por defecto. */

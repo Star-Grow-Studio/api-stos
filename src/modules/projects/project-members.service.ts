@@ -21,8 +21,8 @@ const CANDIDATES = `
     JOIN roles r ON r.id = tu.role_id
     LEFT JOIN project_members m ON m.user_id = tu.user_id AND m.project_id = $2
    WHERE tu.tenant_id = $1 AND tu.status = 'active'
-     AND NOT EXISTS (SELECT 1 FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id
-                      WHERE rp.role_id = tu.role_id AND p.code = 'projects:read-all')
+     AND NOT EXISTS (SELECT 1 FROM tenant_role_permissions($1, tu.role_id) rp JOIN permissions p ON p.id = rp.permission_id
+                      WHERE p.code = 'projects:read-all')
    ORDER BY name, u.email`;
 
 @Injectable()

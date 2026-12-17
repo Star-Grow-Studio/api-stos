@@ -1,5 +1,5 @@
 import { Transform } from 'class-transformer';
-import { IsBoolean, IsEmail, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsObject, IsEmail, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
 
 const trim = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
 
@@ -27,4 +27,21 @@ export class OperationRulesDto {
   @IsBoolean() requireLocationToStart!: boolean;
   @IsBoolean() requireLocationToComplete!: boolean;
   @IsBoolean() autoResolveRequest!: boolean;
+  @IsBoolean() autoApproveEvidence!: boolean;
+}
+
+export class ReportOptionsDto {
+  @Transform(trim) @IsString() @MaxLength(120) header!: string;
+  @Transform(trim) @IsString() @MaxLength(300) footer!: string;
+  @IsBoolean() showLogo!: boolean;
+  @IsArray() @ArrayMaxSize(4) @IsString({ each: true }) @MaxLength(60, { each: true }) signatures!: string[];
+  @IsInt() @Min(0) @Max(6) photosPerAssignment!: number;
+  @IsBoolean() onlyApprovedEvidence!: boolean;
+  /** Secciones elegidas por tipo de informe. */
+  @IsObject() sections!: Record<string, string[]>;
+  @IsObject() schedules!: Record<string, unknown>;
+}
+
+export class RolePermissionsDto {
+  @IsArray() @ArrayMaxSize(200) @IsString({ each: true }) permissions!: string[];
 }

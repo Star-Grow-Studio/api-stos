@@ -2,12 +2,16 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
 import webpush from 'web-push';
+import { mergePreferences, type NotificationCategory } from '../access-control/preferences';
+import { MailService } from '../mail/mail.service';
 import type { PushSubscriptionDto } from './dto';
 
 /** Servicios push de los navegadores: no se envían peticiones a ningún otro host. */
 const PUSH_HOSTS = /(^|\.)(googleapis\.com|push\.apple\.com|mozilla\.com|windows\.com)$/;
 
 export interface PushMessage {
+  /** Decide, según las preferencias de cada quien, por qué canales sale. */
+  category: NotificationCategory;
   title: string;
   body: string;
   /** Ruta de la app que abre la notificación. */
@@ -21,6 +25,7 @@ export class PushService {
 
   constructor(
     private readonly dataSource: DataSource,
+    private readonly mail: MailService,
     config: ConfigService,
   ) {
     const publicKey = config.get<string>('VAPID_PUBLIC_KEY');
@@ -57,8 +62,16 @@ export class PushService {
 
   /** Nunca falla: una notificación no entregada no debe deshacer la operación. */
   async send(userId: string, message: PushMessage): Promise<void> {
-    if (!this.publicKey) return;
     try {
+      const [user] = await this.dataSource.query(
+        `SELECT email, preferences FROM users WHERE id = $1 AND status = 'active'`,
+        [userId],
+      );
+      if (!user) return;
+      const { category, ...content } = message;
+      const channels = mergePreferences(user.preferences).notifications[category];
+      if (channels.email) await this.mail.sendNotice(user.email, content.title, content.body, content.url);
+      if (!channels.push || !this.publicKey) return;
       const rows: { endpoint: string; p256dh: string; auth: string }[] = await this.dataSource.query(
         `SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = $1`,
         [userId],
@@ -68,7 +81,7 @@ export class PushService {
           try {
             await webpush.sendNotification(
               { endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } },
-              JSON.stringify(message),
+              JSON.stringify(content),
               { TTL: 3600, timeout: 5000 },
             );
           } catch (error) {

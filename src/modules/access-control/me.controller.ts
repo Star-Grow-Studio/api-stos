@@ -1,9 +1,10 @@
-import { Body, Controller, Get, Patch, UnauthorizedException } from '@nestjs/common';
+import { Body, Controller, Get, Patch, Put, UnauthorizedException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
 import { AllowPendingPasswordChange, AuthOnly, CurrentUser } from '../../common/auth/decorators';
 import { AccessService } from './access.service';
-import { UpdateProfileDto } from './me.dto';
+import { PreferencesDto, UpdateProfileDto } from './me.dto';
+import { mergePreferences, sanitizePreferences, type UserPreferences } from './preferences';
 
 interface ProfileRow {
   id: string;
@@ -90,6 +91,24 @@ export class MeController {
       ],
     );
     return this.me(user);
+  }
+
+  @AuthOnly()
+  @Get('preferences')
+  async preferences(@CurrentUser() user: AuthUser) {
+    const [row] = await this.dataSource.query(`SELECT preferences FROM users WHERE id = $1`, [user.userId]);
+    return mergePreferences(row?.preferences);
+  }
+
+  @AuthOnly()
+  @Put('preferences')
+  async savePreferences(@Body() dto: PreferencesDto, @CurrentUser() user: AuthUser) {
+    const preferences = sanitizePreferences(dto as unknown as Partial<UserPreferences>);
+    await this.dataSource.query(`UPDATE users SET preferences = $2 WHERE id = $1`, [
+      user.userId,
+      JSON.stringify(preferences),
+    ]);
+    return preferences;
   }
 
   @AuthOnly()
