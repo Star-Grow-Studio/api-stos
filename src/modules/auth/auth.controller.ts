@@ -8,7 +8,7 @@ import {
   Public,
 } from '../../common/auth/decorators';
 import { AuthService } from './auth.service';
-import { LoginDto, RefreshDto, SelectContextDto } from './dto';
+import { LoginDto, RefreshDto, SelectContextDto, TwoFactorLoginDto } from './dto';
 
 @Controller('auth')
 export class AuthController {
@@ -20,6 +20,14 @@ export class AuthController {
   @Post('login')
   login(@Body() dto: LoginDto) {
     return this.auth.login(dto);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @HttpCode(200)
+  @Post('login/2fa')
+  loginWithCode(@Body() dto: TwoFactorLoginDto) {
+    return this.auth.loginWithCode(dto.challenge, dto.code);
   }
 
   @Public()

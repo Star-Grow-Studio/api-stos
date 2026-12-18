@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { AccessControlModule } from '../access-control/access-control.module';
 import { AuditModule } from '../audit/audit.module';
 import { MailModule } from '../mail/mail.module';
+import { CollaboratorsController } from './collaborators.controller';
+import { CollaboratorsService } from './collaborators.service';
 import { InvitationsController } from './invitations.controller';
 import { InvitationsService } from './invitations.service';
 import { MembersController } from './members.controller';
@@ -10,8 +12,8 @@ import { MembershipPolicyService } from './membership-policy.service';
 
 @Module({
   imports: [AuditModule, AccessControlModule, MailModule],
-  controllers: [MembersController, InvitationsController],
-  providers: [MembershipPolicyService, MembersService, InvitationsService],
+  controllers: [MembersController, InvitationsController, CollaboratorsController],
+  providers: [MembershipPolicyService, MembersService, InvitationsService, CollaboratorsService],
   exports: [InvitationsService],
 })
 export class MembersModule {}

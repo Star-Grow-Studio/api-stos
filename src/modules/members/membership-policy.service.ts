@@ -63,21 +63,21 @@ export class MembershipPolicyService {
   }
 
   /** ¿Todos los permisos de targetRole están contenidos en los de actorRole? */
-  async covers(db: Db, actorRoleId: string, targetRoleId: string): Promise<boolean> {
+  async covers(db: Db, tenantId: string, actorRoleId: string, targetRoleId: string): Promise<boolean> {
     const [r] = await db.query(
       `SELECT NOT EXISTS (
-         SELECT 1 FROM role_permissions t
-          WHERE t.role_id = $2
-            AND NOT EXISTS (SELECT 1 FROM role_permissions a
-                             WHERE a.role_id = $1 AND a.permission_id = t.permission_id)
+         SELECT 1 FROM tenant_role_permissions($3, $2) t
+          WHERE true
+            AND NOT EXISTS (SELECT 1 FROM tenant_role_permissions($3, $1) a
+                             WHERE a.permission_id = t.permission_id)
        ) AS ok`,
-      [actorRoleId, targetRoleId],
+      [actorRoleId, targetRoleId, tenantId],
     );
     return r.ok;
   }
 
-  async assertCanAssign(db: Db, actorRoleId: string, targetRoleId: string) {
-    if (!(await this.covers(db, actorRoleId, targetRoleId))) {
+  async assertCanAssign(db: Db, tenantId: string, actorRoleId: string, targetRoleId: string) {
+    if (!(await this.covers(db, tenantId, actorRoleId, targetRoleId))) {
       throw new ForbiddenException({
         message: 'No puedes asignar un rol con más permisos que los tuyos',
         code: 'ROLE_NOT_ASSIGNABLE',
@@ -85,8 +85,8 @@ export class MembershipPolicyService {
     }
   }
 
-  async assertCanManage(db: Db, actorRoleId: string, targetRoleId: string) {
-    if (!(await this.covers(db, actorRoleId, targetRoleId))) {
+  async assertCanManage(db: Db, tenantId: string, actorRoleId: string, targetRoleId: string) {
+    if (!(await this.covers(db, tenantId, actorRoleId, targetRoleId))) {
       throw new ForbiddenException({
         message: 'No puedes gestionar a un usuario con más permisos que los tuyos',
         code: 'USER_NOT_MANAGEABLE',

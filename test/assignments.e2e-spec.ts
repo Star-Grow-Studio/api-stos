@@ -1,0 +1,251 @@
+import { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import request from 'supertest';
+import { DataSource } from 'typeorm';
+import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/app.setup';
+import { useDefaultRules } from './demo-rules';
+import { RecurrentTasksService } from '../src/modules/assignments/recurrent-tasks.service';
+import { NonComplianceService } from '../src/modules/assignments/non-compliance.service';
+
+/** Flujo completo de una asignación. Lo creado lleva el prefijo E2E-AS- y se elimina al terminar. */
+const run = Date.now().toString(36).toUpperCase();
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('prueba')]);
+
+describe('Asignaciones (e2e)', () => {
+  let app: INestApplication;
+  let http: ReturnType<typeof request>;
+  let db: DataSource;
+  let restoreRules: () => Promise<unknown>;
+  let admin: string;
+  let employee: string;
+  let employeeId: string;
+  let projectId: string;
+  let assignment: { id: string; tasks: { id: string }[] };
+
+  const as = (token: string) => ({ Authorization: `Bearer ${token}` });
+  const login = async (email: string) =>
+    (await http.post('/api/auth/login').send({ email, password: 'Dev12345!' }).expect(200)).body.accessToken as string;
+  const body = () => ({
+    projectId,
+    assigneeId: employeeId,
+    title: 'Revisar fachada',
+    priority: 'Alta',
+    dueDate: '2030-01-01',
+    tasks: ['Limpiar', 'Pintar'],
+  });
+  const upload = (latitude: number, token = employee) =>
+    http
+      .post(`/api/assignments/${assignment.id}/evidences`)
+      .set(as(token))
+      .field('latitude', String(latitude))
+      .field('longitude', '-74.08')
+      .field('accuracy', '10')
+      .attach('file', PNG, 'foto.png');
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = moduleRef.createNestApplication();
+    configureApp(app);
+    await app.init();
+    http = request(app.getHttpServer());
+    db = app.get(DataSource);
+    restoreRules = await useDefaultRules(db);
+    admin = await login('admin@demo.local');
+    employee = await login('employee@demo.local');
+    [{ id: employeeId }] = await db.query(`SELECT id FROM users WHERE email = 'employee@demo.local'`);
+    projectId = (
+      await http
+        .post('/api/projects')
+        .set(as(admin))
+        .send({ code: `E2E-AS-${run}`, name: 'Obra', client: 'C', owner: 'O', startDate: '2026-10-01', endDate: '2026-11-01' })
+        .expect(201)
+    ).body.id;
+  });
+
+  afterAll(async () => {
+    const dir = process.env.FILES_LOCAL_DIR ?? 'storage';
+    const where = `entity_id IN (SELECT id FROM assignments WHERE project_id = $1)`;
+    const stored = await db.query(`SELECT storage_key FROM files WHERE ${where}`, [projectId]);
+    await db.query(`DELETE FROM files WHERE ${where}`, [projectId]);
+    await Promise.all(stored.map((r: { storage_key: string }) => rm(join(dir, r.storage_key), { force: true })));
+    await db.query(`DELETE FROM projects WHERE id = $1`, [projectId]);
+    await restoreRules();
+    await app.close();
+  });
+
+  it('exige ubicación en el proyecto y permiso para crear', async () => {
+    await http.post('/api/assignments').set(as(employee)).send(body()).expect(403);
+    await http.post('/api/assignments').set(as(admin)).send(body()).expect(400);
+    await http
+      .put(`/api/projects/${projectId}/location`)
+      .set(as(admin))
+      .send({ latitude: 4.6, longitude: -74.08, radiusMeters: 150 })
+      .expect(200);
+    assignment = (await http.post('/api/assignments').set(as(admin)).send(body()).expect(201)).body;
+    expect(assignment).toMatchObject({ status: 'pending', progress: 0, evidencesCount: 0 });
+  });
+
+  it('el colaborador la ve, con su proyecto, y solo él la ejecuta', async () => {
+    const list = (await http.get('/api/assignments').set(as(employee)).expect(200)).body;
+    expect(list.map((a: { id: string }) => a.id)).toContain(assignment.id);
+    await http.get(`/api/projects/${projectId}`).set(as(employee)).expect(200);
+    await upload(4.6).expect(409);
+    await http.post(`/api/assignments/${assignment.id}/start`).set(as(admin)).expect(403);
+    await http.post(`/api/assignments/${assignment.id}/start`).set(as(employee)).expect(200);
+    await http.post(`/api/assignments/${assignment.id}/start`).set(as(employee)).expect(409);
+  });
+
+  it('solo acepta fotos dentro del perímetro y máximo 5', async () => {
+    const far = await upload(4.61).expect(403);
+    expect(far.body.message).toContain('150 m');
+    await upload(4.6, admin).expect(403);
+    for (let i = 0; i < 5; i += 1) await upload(4.6005).expect(201);
+    await upload(4.6).expect(409);
+  });
+
+  it('no se completa con menos de 2 fotos', async () => {
+    const other = (await http.post('/api/assignments').set(as(admin)).send({ ...body(), tasks: ['Revisar'] }).expect(201))
+      .body as typeof assignment;
+    const url = `/api/assignments/${other.id}`;
+    const complete = () => http.post(`${url}/complete`).set(as(employee));
+    const photo = () =>
+      http
+        .post(`${url}/evidences`)
+        .set(as(employee))
+        .field('latitude', '4.6')
+        .field('longitude', '-74.08')
+        .field('accuracy', '10')
+        .attach('file', PNG, 'foto.png')
+        .expect(201);
+    await http.post(`${url}/start`).set(as(employee)).expect(200);
+    await http.patch(`${url}/tasks/${other.tasks[0].id}`).set(as(employee)).send({ completed: true }).expect(200);
+    await complete().expect(409);
+    await photo();
+    await complete().expect(409);
+    await photo();
+    await complete().expect(200);
+  });
+
+  it('marca lo vencido una sola vez y reabrir conserva todo', async () => {
+    const created = (await http.post('/api/assignments').set(as(admin)).send(body()).expect(201)).body;
+    const url = `/api/assignments/${created.id}`;
+    const reopen = (dueDate: string, token = admin) =>
+      http.post(`${url}/reopen`).set(as(token)).send({ reason: 'Prórroga', dueDate });
+    await reopen('2030-02-01').expect(409);
+
+    await db.query(`UPDATE assignments SET due_date = '2020-01-01' WHERE id = $1`, [created.id]);
+    const job = app.get(NonComplianceService);
+    await job.flagOverdue();
+    await job.flagOverdue();
+    const history = () => http.get(`${url}/history`).set(as(employee)).expect(200);
+    expect((await history()).body.nonCompliances).toMatchObject([{ type: 'plazo', reportedByName: null }]);
+
+    const manual = { title: 'Mal acabado', description: 'Pintura levantada', type: 'calidad', severity: 'media' };
+    await http.post(`${url}/non-compliances`).set(as(employee)).send(manual).expect(403);
+    await http.post(`${url}/non-compliances`).set(as(admin)).send(manual).expect(201);
+    await http.post(`${url}/non-compliances`).set(as(admin)).send({ ...manual, dueDate: '2020-01-05' }).expect(201);
+    expect(await job.remindCorrectiveOverdue()).toBeGreaterThanOrEqual(1);
+    expect(await job.remindCorrectiveOverdue()).toBe(0);
+
+    await reopen('2030-02-01', employee).expect(403);
+    await reopen('2020-02-01').expect(400);
+    const reopened = (await reopen('2030-02-01').expect(200)).body;
+    expect(reopened).toMatchObject({ status: 'in_progress', dueDate: '2030-02-01', hasNonCompliance: false });
+    expect(reopened.tasks).toHaveLength(2);
+    const after = (await history()).body;
+    expect(after.nonCompliances).toHaveLength(3);
+    expect(after.reopenings).toMatchObject([{ reason: 'Prórroga' }]);
+  });
+
+  it('edita, cambia tareas y cancela solo mientras está abierta', async () => {
+    const created = (await http.post('/api/assignments').set(as(admin)).send(body()).expect(201)).body;
+    const url = `/api/assignments/${created.id}`;
+    const changes = {
+      assigneeId: created.assigneeId,
+      title: 'Título corregido',
+      priority: 'Baja',
+      dueDate: created.dueDate,
+      estimatedMinutes: 60,
+    };
+    await http.put(url).set(as(employee)).send(changes).expect(403);
+    await http.put(url).set(as(admin)).send({ ...changes, dueDate: '2020-01-01' }).expect(400);
+    const updated = (await http.put(url).set(as(admin)).send(changes).expect(200)).body;
+    expect(updated).toMatchObject({ title: 'Título corregido', priority: 'Baja', estimatedMinutes: 60 });
+
+    const added = (await http.post(`${url}/tasks`).set(as(admin)).send({ title: 'Extra' }).expect(201)).body;
+    expect(added.tasks).toHaveLength(3);
+    for (const task of added.tasks.slice(1)) await http.delete(`${url}/tasks/${task.id}`).set(as(admin)).expect(200);
+    await http.delete(`${url}/tasks/${added.tasks[0].id}`).set(as(admin)).expect(409);
+
+    const cancel = (token: string) => http.post(`${url}/cancel`).set(as(token)).send({ reason: 'Ya no aplica' });
+    await cancel(employee).expect(403);
+    expect((await cancel(admin).expect(200)).body.status).toBe('cancelled');
+    await http.put(url).set(as(admin)).send(changes).expect(409);
+    await http.post(`${url}/start`).set(as(employee)).expect(409);
+    const history = (await http.get(`${url}/history`).set(as(admin)).expect(200)).body;
+    expect(history.changes.map((c: { action: string }) => c.action)).toEqual(
+      expect.arrayContaining(['assignment.edited', 'assignment.task_added', 'assignment.cancelled']),
+    );
+  });
+
+  it('programa tareas recurrentes y genera una sola asignación por día', async () => {
+    const task = {
+      projectId: body().projectId,
+      assigneeId: body().assigneeId,
+      title: 'Inspección diaria',
+      estimatedMinutes: 30,
+      frequency: 'daily',
+      daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+      isActive: true,
+    };
+    const url = '/api/recurrent-tasks';
+    await http.post(url).set(as(employee)).send(task).expect(403);
+    await http.post(url).set(as(admin)).send({ ...task, daysOfWeek: [] }).expect(400);
+    const created = (await http.post(url).set(as(admin)).send(task).expect(201)).body;
+    expect(created).toMatchObject({ configured: true, todayAssignment: null });
+
+    const job = app.get(RecurrentTasksService);
+    await job.generateDue();
+    await job.generateDue();
+    const generate = () => http.post(`${url}/${created.id}/generate`).set(as(admin)).expect(200);
+    const first = (await generate()).body;
+    expect((await generate()).body.id).toBe(first.id);
+    expect(first).toMatchObject({ title: task.title, status: 'pending', dueDate: first.startDate });
+    const rows = await db.query(`SELECT count(*)::int AS n FROM assignments WHERE recurrent_task_id = $1`, [created.id]);
+    expect(rows[0].n).toBe(1);
+
+    const copy = (await http.post(`${url}/${created.id}/duplicate`).set(as(admin)).expect(201)).body;
+    expect(copy.isActive).toBe(false);
+    await http.post(`${url}/${copy.id}/generate`).set(as(admin)).expect(409);
+    await http.patch(`${url}/${created.id}`).set(as(admin)).send({ isActive: false }).expect(200);
+    for (const id of [created.id, copy.id]) await http.delete(`${url}/${id}`).set(as(admin)).expect(204);
+    await http.get(`/api/assignments/${first.id}`).set(as(admin)).expect(200);
+  });
+
+  it('registra novedades y respuestas', async () => {
+    const url = `/api/assignments/${assignment.id}/feedback`;
+    await http.post(url).set(as(employee)).send({ category: 'materiales', comment: 'x' }).expect(400);
+    await http.post(url).set(as(employee)).send({ category: 'acceso', comment: '   ' }).expect(400);
+    const [post] = (await http.post(url).set(as(employee)).send({ category: 'acceso', comment: 'Puerta cerrada' }).expect(201))
+      .body as { id: string }[];
+    await http.post(`${url}/${post.id}/replies`).set(as(admin)).send({ comment: 'Ya envío las llaves' }).expect(201);
+    const list = (await http.get(url).set(as(admin)).expect(200)).body;
+    expect(list).toMatchObject([
+      { category: 'acceso', comment: 'Puerta cerrada', replies: [{ comment: 'Ya envío las llaves' }] },
+    ]);
+  });
+
+  it('avanza por tareas y se completa al terminarlas', async () => {
+    const [first, second] = assignment.tasks;
+    const task = (id: string) =>
+      http.patch(`/api/assignments/${assignment.id}/tasks/${id}`).set(as(employee)).send({ completed: true });
+    expect((await task(first.id).expect(200)).body.progress).toBe(50);
+    await http.post(`/api/assignments/${assignment.id}/complete`).set(as(employee)).expect(409);
+    await task(second.id).expect(200);
+    const done = await http.post(`/api/assignments/${assignment.id}/complete`).set(as(employee)).expect(200);
+    expect(done.body).toMatchObject({ status: 'completed', progress: 100, evidencesCount: 5 });
+  });
+});

@@ -1,0 +1,71 @@
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { DataSource } from 'typeorm';
+import type { AuthUser } from '../../common/auth/auth-user';
+import { AuditService } from '../audit/audit.service';
+import type { UpdateCollaboratorDto } from './dto';
+
+const SELECT = `
+  SELECT u.id, u.email, trim(concat(u.first_name, ' ', u.last_name)) AS name, u.phone,
+         u.job_title AS "jobTitle", u.specialty, u.avatar_url AS "avatarUrl",
+         tu.status, tu.created_at AS "joinedAt", r.code AS "roleCode", r.name AS "roleName",
+         (SELECT max(t.created_at) FROM refresh_tokens t
+           WHERE t.user_id = u.id AND t.tenant_id = tu.tenant_id) AS "lastActiveAt",
+         coalesce((SELECT json_agg(json_build_object('id', p.id, 'name', p.name, 'code', p.code) ORDER BY p.name)
+                     FROM project_members m JOIN projects p ON p.id = m.project_id AND p.archived_at IS NULL
+                    WHERE m.user_id = u.id AND m.tenant_id = tu.tenant_id), '[]') AS projects,
+         a.active, a.in_progress AS "inProgress", a.completed, a.total
+    FROM tenant_users tu
+    JOIN users u ON u.id = tu.user_id
+    JOIN roles r ON r.id = tu.role_id
+    CROSS JOIN LATERAL (
+         SELECT count(*) FILTER (WHERE status IN ('pending', 'in_progress'))::int AS active,
+                count(*) FILTER (WHERE status = 'in_progress')::int AS in_progress,
+                count(*) FILTER (WHERE status = 'completed')::int AS completed,
+                count(*) FILTER (WHERE status <> 'cancelled')::int AS total
+           FROM assignments WHERE tenant_id = tu.tenant_id AND assignee_id = u.id) a
+   WHERE tu.tenant_id = $1`;
+
+/** Ficha operativa de las personas de la empresa: datos de campo, proyectos y carga. */
+@Injectable()
+export class CollaboratorsService {
+  constructor(
+    private readonly dataSource: DataSource,
+    private readonly audit: AuditService,
+  ) {}
+
+  list(tenantId: string) {
+    return this.dataSource.query(`${SELECT} ORDER BY lower(u.first_name), lower(u.last_name)`, [tenantId]);
+  }
+
+  async update(tenantId: string, userId: string, dto: UpdateCollaboratorDto, actor: AuthUser, ip: string | null) {
+    await this.dataSource.transaction(async (tx) => {
+      const [member] = await tx.query(
+        `SELECT 1 FROM tenant_users WHERE tenant_id = $1 AND user_id = $2 FOR UPDATE`,
+        [tenantId, userId],
+      );
+      if (!member) throw new NotFoundException('Usuario no encontrado en este tenant');
+
+      await tx.query(
+        `UPDATE users SET phone = coalesce($2, phone), job_title = coalesce($3, job_title),
+                specialty = coalesce($4, specialty), updated_at = now() WHERE id = $1`,
+        [userId, dto.phone ?? null, dto.jobTitle ?? null, dto.specialty ?? null],
+      );
+      if (dto.projectIds) {
+        await tx.query(`DELETE FROM project_members WHERE tenant_id = $1 AND user_id = $2`, [tenantId, userId]);
+        // Solo proyectos vigentes de la misma empresa; lo demás se ignora.
+        await tx.query(
+          `INSERT INTO project_members (project_id, user_id, tenant_id)
+           SELECT id, $2, tenant_id FROM projects
+            WHERE tenant_id = $1 AND id = ANY($3::uuid[]) AND archived_at IS NULL`,
+          [tenantId, userId, dto.projectIds],
+        );
+      }
+      await this.audit.log(
+        { action: 'member.updated', actorId: actor.userId, tenantId, entityType: 'user', entityId: userId, ip },
+        tx,
+      );
+    });
+    const [row] = await this.dataSource.query(`${SELECT} AND u.id = $2`, [tenantId, userId]);
+    return row;
+  }
+}

@@ -65,15 +65,14 @@ export class AccessService {
       ),
       this.dataSource.query(
         `SELECT DISTINCT p.code
-           FROM role_permissions rp
+           FROM tenant_role_permissions($3, $1) rp
            JOIN permissions p ON p.id = rp.permission_id AND p.is_active AND p.scope = 'tenant'
-          WHERE rp.role_id = $1
-            AND (
+          WHERE (
               p.type = 'action'
               OR EXISTS (SELECT 1 FROM plan_modules pm
                           WHERE pm.plan_id = $2 AND pm.module_id = p.module_id)
             )`,
-        [membership.roleId, membership.planId],
+        [membership.roleId, membership.planId, tenantId],
       ),
     ]);
 
