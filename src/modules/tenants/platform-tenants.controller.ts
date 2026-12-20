@@ -20,6 +20,7 @@ import {
   CreateTenantDto,
   InitialAdminDto,
   ListTenantsDto,
+  QuickCommentsDto,
   StatusReasonDto,
   UpdateTenantDto,
 } from './dto';
@@ -91,6 +92,24 @@ export class PlatformTenantsController {
     @ClientIp() ip: string | null,
   ) {
     return this.tenants.changePlan(idOrSlug, dto.planId, u, ip);
+  }
+
+  @Get(':idOrSlug/quick-comments')
+  @RequirePermissions('tenants:read')
+  async quickComments(@Param('idOrSlug') idOrSlug: string) {
+    return { comments: await this.tenants.quickComments(idOrSlug) };
+  }
+
+  @Put(':idOrSlug/quick-comments')
+  @HttpCode(200)
+  @RequirePermissions('tenants:manage')
+  async updateQuickComments(
+    @Param('idOrSlug') idOrSlug: string,
+    @Body() dto: QuickCommentsDto,
+    @CurrentUser() u: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    return { comments: await this.tenants.updateQuickComments(idOrSlug, dto.comments, u, ip) };
   }
 
   @Post(':idOrSlug/suspend')

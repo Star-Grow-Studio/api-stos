@@ -454,6 +454,46 @@ export class TenantsAdminService {
     return this.update(idOrSlug, { name }, actor, ip);
   }
 
+  /** Comentarios rápidos de cierre configurados para la empresa. */
+  async quickComments(idOrSlug: string): Promise<string[]> {
+    const tenantId = await this.resolveTenantId(idOrSlug);
+    const [row] = await this.dataSource.query(
+      `SELECT quick_comments AS "quickComments" FROM tenant_settings WHERE tenant_id = $1`,
+      [tenantId],
+    );
+    return Array.isArray(row?.quickComments) ? row.quickComments : [];
+  }
+
+  async updateQuickComments(
+    idOrSlug: string,
+    comments: string[],
+    actor: AuthUser,
+    ip: string | null,
+  ): Promise<string[]> {
+    const tenantId = await this.resolveTenantId(idOrSlug);
+    await this.dataSource.transaction(async (tx) => {
+      await tx.query(
+        `INSERT INTO tenant_settings (tenant_id, quick_comments)
+         VALUES ($1, $2::jsonb)
+         ON CONFLICT (tenant_id) DO UPDATE SET quick_comments = $2::jsonb, updated_at = now()`,
+        [tenantId, JSON.stringify(comments)],
+      );
+      await this.audit.log(
+        {
+          action: 'tenant.quick_comments_updated',
+          actorId: actor.userId,
+          tenantId,
+          entityType: 'tenant',
+          entityId: tenantId,
+          ip,
+          metadata: { count: comments.length },
+        },
+        tx,
+      );
+    });
+    return comments;
+  }
+
   async changeStatus(
     idOrSlug: string,
     target: TenantStatus,
