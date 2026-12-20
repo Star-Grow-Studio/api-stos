@@ -49,6 +49,18 @@ export class LocationDto {
   @IsOptional() @IsNumber() @Min(0) accuracy?: number;
 }
 
+/** Cierre de la asignación: exige la constancia del colaborador en observaciones. */
+export class CompleteDto {
+  @IsOptional() @IsLatitude() latitude?: number;
+  @IsOptional() @IsLongitude() longitude?: number;
+  @IsOptional() @IsNumber() @Min(0) accuracy?: number;
+  @Transform(trim)
+  @IsString()
+  @MinLength(1, { message: 'Agrega una observación para finalizar' })
+  @MaxLength(2000)
+  comment!: string;
+}
+
 /** Llega como `multipart/form-data`: los números vienen en texto. */
 export class EvidenceDto {
   @Type(() => Number) @IsLatitude() latitude!: number;

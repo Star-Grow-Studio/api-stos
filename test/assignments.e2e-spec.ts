@@ -110,7 +110,8 @@ describe('Asignaciones (e2e)', () => {
     const other = (await http.post('/api/assignments').set(as(admin)).send({ ...body(), tasks: ['Revisar'] }).expect(201))
       .body as typeof assignment;
     const url = `/api/assignments/${other.id}`;
-    const complete = () => http.post(`${url}/complete`).set(as(employee));
+    const complete = () =>
+      http.post(`${url}/complete`).set(as(employee)).send({ comment: 'Trabajo finalizado sin novedades' });
     const photo = () =>
       http
         .post(`${url}/evidences`)
@@ -243,9 +244,24 @@ describe('Asignaciones (e2e)', () => {
     const task = (id: string) =>
       http.patch(`/api/assignments/${assignment.id}/tasks/${id}`).set(as(employee)).send({ completed: true });
     expect((await task(first.id).expect(200)).body.progress).toBe(50);
-    await http.post(`/api/assignments/${assignment.id}/complete`).set(as(employee)).expect(409);
+    // Sin constancia en observaciones el cierre no pasa validación.
+    await http.post(`/api/assignments/${assignment.id}/complete`).set(as(employee)).expect(400);
+    await http.post(`/api/assignments/${assignment.id}/complete`).set(as(employee)).send({ comment: '   ' }).expect(400);
+    await http.post(`/api/assignments/${assignment.id}/complete`).set(as(employee)).send({ comment: 'Fachada revisada' }).expect(409);
     await task(second.id).expect(200);
-    const done = await http.post(`/api/assignments/${assignment.id}/complete`).set(as(employee)).expect(200);
+    const done = await http
+      .post(`/api/assignments/${assignment.id}/complete`)
+      .set(as(employee))
+      .send({ comment: 'Fachada revisada' })
+      .expect(200);
     expect(done.body).toMatchObject({ status: 'completed', progress: 100, evidencesCount: 5 });
+
+    // La constancia queda publicada en Novedades y observaciones.
+    const feedback = (
+      await http.get(`/api/assignments/${assignment.id}/feedback`).set(as(admin)).expect(200)
+    ).body as { category: string; comment: string }[];
+    expect(feedback).toContainEqual(
+      expect.objectContaining({ category: 'finalizacion', comment: 'Fachada revisada' }),
+    );
   });
 });

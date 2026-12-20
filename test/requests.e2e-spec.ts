@@ -158,7 +158,7 @@ describe('Solicitudes (e2e)', () => {
         .attach('file', PNG, 'e.png').expect(201);
     }
     const before = await visitor.updates();
-    await http.post(`${assignment}/complete`).set(as(employee)).expect(200);
+    await http.post(`${assignment}/complete`).set(as(employee)).send({ comment: 'Novedad resuelta al completar' }).expect(200);
     expect(await visitor.updates()).toBe(before + 1);
     expect((await http.get(one).set(as(admin)).expect(200)).body.status).toBe('RESOLVED');
     await http.post(`${assignment}/reopen`).set(as(admin))
