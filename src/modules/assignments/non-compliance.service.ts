@@ -65,7 +65,8 @@ export class NonComplianceService {
            JOIN users u ON u.id = l.actor_id
           WHERE l.entity_type = 'assignment' AND l.entity_id = $1
             AND l.action IN ('assignment.edited', 'assignment.reassigned', 'assignment.cancelled',
-                             'assignment.task_added', 'assignment.task_removed')
+                             'assignment.task_added', 'assignment.task_removed',
+                             'assignment.stand_by', 'assignment.resumed')
           ORDER BY l.created_at DESC`,
         [id],
       ),
@@ -84,10 +85,43 @@ export class NonComplianceService {
         [id, dto.title, dto.description, dto.type, dto.severity, dto.correctiveAction?.trim() || null,
          dto.dueDate ?? null, user.userId],
       );
+      // Una asignación viva pasa a espera: queda pausada hasta que se reanude.
+      const [paused] = await tx.query(
+        `UPDATE assignments SET status = 'stand_by', updated_at = now()
+          WHERE id = $1 AND status IN ('pending', 'in_progress')
+          RETURNING id`,
+        [id],
+      );
+      if (paused) await this.audit.log(this.entry('assignment.stand_by', user, id, ip), tx);
       await this.audit.log(this.entry('assignment.non_compliance', user, id, ip), tx);
     });
     this.announce(user, assignment, `Incumplimiento en ${assignment.code}`, dto.title);
     return this.history(user, id);
+  }
+
+  /**
+   * Sale de la espera: recupera el punto previo del ciclo (sin cambiar la fecha
+   * límite) y cierra los incumplimientos abiertos, que dan paso a la subsanación.
+   */
+  async resume(user: AuthUser, id: string, ip: string | null): Promise<AssignmentView> {
+    const assignment = await this.assignments.get(user, id);
+    if (assignment.status !== 'stand_by') throw new ConflictException('La asignación no está en espera');
+    await this.dataSource.transaction(async (tx) => {
+      await tx.query(
+        `UPDATE assignments
+            SET status = CASE WHEN started_at IS NULL THEN 'pending' ELSE 'in_progress' END,
+                updated_at = now()
+          WHERE id = $1`,
+        [id],
+      );
+      await tx.query(
+        `UPDATE assignment_non_compliances SET resolved_at = now() WHERE assignment_id = $1 AND resolved_at IS NULL`,
+        [id],
+      );
+      await this.audit.log(this.entry('assignment.resumed', user, id, ip), tx);
+    });
+    this.announce(user, assignment, `${assignment.code} reanudada`, 'La asignación volvió a estar activa.');
+    return this.assignments.get(user, id);
   }
 
   async reopen(user: AuthUser, id: string, dto: ReopenDto, ip: string | null): Promise<AssignmentView> {

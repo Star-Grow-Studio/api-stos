@@ -22,6 +22,9 @@ describe('Asignaciones (e2e)', () => {
   let admin: string;
   let employee: string;
   let employeeId: string;
+  /** Segundo colaborador del tenant, para poder reasignar (solo hay uno en el seed). */
+  let otherEmployeeId: string;
+  const otherEmail = `standby-${run.toLowerCase()}@e2e.local`;
   let projectId: string;
   let assignment: { id: string; tasks: { id: string }[] };
 
@@ -56,6 +59,17 @@ describe('Asignaciones (e2e)', () => {
     admin = await login('admin@demo.local');
     employee = await login('employee@demo.local');
     [{ id: employeeId }] = await db.query(`SELECT id FROM users WHERE email = 'employee@demo.local'`);
+    const argon2 = await import('argon2');
+    const [{ id: otherId }] = await db.query(
+      `INSERT INTO users (email, password_hash, first_name, last_name) VALUES ($1, $2, 'Segundo', 'E2E') RETURNING id`,
+      [otherEmail, await argon2.hash('Dev12345!')],
+    );
+    await db.query(
+      `INSERT INTO tenant_users (tenant_id, user_id, role_id)
+       SELECT t.id, $1, r.id FROM tenants t, roles r WHERE t.slug = 'demo' AND r.code = 'employee'`,
+      [otherId],
+    );
+    otherEmployeeId = otherId;
     projectId = (
       await http
         .post('/api/projects')
@@ -72,6 +86,8 @@ describe('Asignaciones (e2e)', () => {
     await db.query(`DELETE FROM files WHERE ${where}`, [projectId]);
     await Promise.all(stored.map((r: { storage_key: string }) => rm(join(dir, r.storage_key), { force: true })));
     await db.query(`DELETE FROM projects WHERE id = $1`, [projectId]);
+    await db.query(`DELETE FROM tenant_users WHERE user_id IN (SELECT id FROM users WHERE email = $1)`, [otherEmail]);
+    await db.query(`DELETE FROM users WHERE email = $1`, [otherEmail]);
     await restoreRules();
     await app.close();
   });
@@ -159,6 +175,63 @@ describe('Asignaciones (e2e)', () => {
     const after = (await history()).body;
     expect(after.nonCompliances).toHaveLength(3);
     expect(after.reopenings).toMatchObject([{ reason: 'Prórroga' }]);
+  });
+
+  it('una asignación no cumplida queda en espera hasta reanudarla', async () => {
+    const created = (
+      await http.post('/api/assignments').set(as(admin)).send({ ...body(), tasks: ['Revisar'] }).expect(201)
+    ).body as typeof assignment & { assigneeId: string; dueDate: string; priority: string };
+    const url = `/api/assignments/${created.id}`;
+    await http.post(`${url}/start`).set(as(employee)).expect(200);
+
+    // Marcarla como no cumplida la pausa en la misma transacción que el registro.
+    const nc = { title: 'Mal acabado', description: 'Pintura levantada', type: 'calidad', severity: 'media' };
+    await http.post(`${url}/non-compliances`).set(as(admin)).send(nc).expect(201);
+    expect((await http.get(url).set(as(admin)).expect(200)).body).toMatchObject({ status: 'stand_by' });
+
+    // En espera no se finaliza ni se vuelve a tomar.
+    await http.post(`${url}/complete`).set(as(employee)).send({ comment: 'Cierre apresurado' }).expect(409);
+    await http.post(`${url}/start`).set(as(employee)).expect(409);
+
+    // Reanudar vuelve al ciclo, cierra los incumplimientos y no admite repetirlo.
+    await http.post(`${url}/resume`).set(as(employee)).expect(403);
+    const resumed = (await http.post(`${url}/resume`).set(as(admin)).expect(200)).body;
+    expect(resumed).toMatchObject({ status: 'in_progress', hasNonCompliance: false });
+    await http.post(`${url}/resume`).set(as(admin)).expect(409);
+
+    // Segunda vuelta: reasignar está permitido, pero no saca de la espera.
+    await http.post(`${url}/non-compliances`).set(as(admin)).send(nc).expect(201);
+    const changes = { title: created.title, priority: created.priority, dueDate: created.dueDate };
+    const reassign = (assigneeId: string) => http.put(url).set(as(admin)).send({ ...changes, assigneeId });
+    expect((await reassign(otherEmployeeId).expect(200)).body).toMatchObject({ status: 'stand_by' });
+    expect((await reassign(employeeId).expect(200)).body).toMatchObject({ status: 'stand_by' });
+
+    // Reasignada, la reanudación la deja pendiente de que la tomen.
+    const retaken = (await http.post(`${url}/resume`).set(as(admin)).expect(200)).body;
+    expect(retaken).toMatchObject({ status: 'pending', hasNonCompliance: false });
+
+    // Con la asignación activa otra vez, el cierre exige tareas, evidencias y observación.
+    await http.post(`${url}/start`).set(as(employee)).expect(200);
+    await http.patch(`${url}/tasks/${created.tasks[0].id}`).set(as(employee)).send({ completed: true }).expect(200);
+    const photo = () =>
+      http
+        .post(`${url}/evidences`)
+        .set(as(employee))
+        .field('latitude', '4.6')
+        .field('longitude', '-74.08')
+        .field('accuracy', '10')
+        .attach('file', PNG, 'foto.png');
+    await photo().expect(201);
+    await photo().expect(201);
+    await http
+      .post(`${url}/complete`)
+      .set(as(employee))
+      .send({ comment: 'Trabajo retomado y finalizado' })
+      .expect(200);
+    const history = (await http.get(`${url}/history`).set(as(admin)).expect(200)).body;
+    expect(history.changes.map((c: { action: string }) => c.action)).toEqual(
+      expect.arrayContaining(['assignment.stand_by', 'assignment.resumed']),
+    );
   });
 
   it('edita, cambia tareas y cancela solo mientras está abierta', async () => {

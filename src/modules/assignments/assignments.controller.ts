@@ -210,6 +210,18 @@ export class AssignmentsController {
     return this.nonCompliance.reopen(user, id, dto, ip);
   }
 
+  /** Salir de la espera por incumplimiento y volver al ciclo activo. */
+  @Post(':id/resume')
+  @HttpCode(200)
+  @RequirePermissions('assignments:create')
+  resume(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    return this.nonCompliance.resume(user, id, ip);
+  }
+
   @Get(':id/feedback')
   @RequirePermissions('assignments:read')
   listFeedback(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
