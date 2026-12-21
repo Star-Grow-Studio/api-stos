@@ -107,7 +107,7 @@ export class AssignmentFeedbackService {
     // Se avisa a la otra parte: al creador si escribe el asignado, y al revés.
     const recipient = isAssignee ? await this.creatorOf(assignmentId) : assignment.assigneeId;
     if (recipient !== user.userId) {
-      void this.push.send(recipient, {
+      void this.push.send(recipient, tenantOf(user), {
         category: 'assignments',
         title: `${entry.parentId ? 'Respuesta' : 'Novedad'} en ${assignment.code}`,
         body: entry.comment.slice(0, 120),

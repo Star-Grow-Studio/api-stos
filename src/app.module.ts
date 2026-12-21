@@ -22,6 +22,7 @@ import { RequestsModule } from './modules/requests/requests.module';
 import { ReportsModule } from './modules/reports/reports.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { SettingsModule } from './modules/settings/settings.module';
+import { NotificationsModule } from './modules/notifications/notifications.module';
 
 @Module({
   imports: [
@@ -30,6 +31,7 @@ import { SettingsModule } from './modules/settings/settings.module';
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 100 }]),
     AccessControlModule, UsersModule, TenantsModule, PlansModule, AuthModule, AuditModule, MembersModule, ProjectsModule, AssignmentsModule, RequestsModule,
     SettingsModule,
+    NotificationsModule,
     DashboardModule, ReportsModule,
     ScheduleModule.forRoot()
   ],

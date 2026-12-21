@@ -96,7 +96,7 @@ export class PublicRequestsService {
         body: description.slice(0, 120),
         url: `/app/requests/${id}`,
       };
-      await Promise.all(rows.map((row) => this.push.send(row.id, message)));
+      await Promise.all(rows.map((row) => this.push.send(row.id, tenantId, message)));
     } catch (error) {
       this.logger.warn(`No se avisó la novedad: ${(error as Error).message}`);
     }

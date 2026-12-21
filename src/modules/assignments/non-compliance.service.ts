@@ -194,7 +194,7 @@ export class NonComplianceService {
         body: `Plazo vencido: ${a.title}`,
         url: `/app/assignments/${a.assignmentId}`,
       };
-      for (const userId of new Set([a.assigneeId, a.createdBy])) void this.push.send(userId, message);
+      for (const userId of new Set([a.assigneeId, a.createdBy])) void this.push.send(userId, a.tenantId, message);
     }
     if (flagged.length) this.logger.log(`${flagged.length} asignación(es) marcadas por plazo vencido`);
     return flagged.length;
@@ -222,7 +222,9 @@ export class NonComplianceService {
         body: a.title,
         url: `/app/assignments/${a.assignmentId}`,
       };
-      for (const userId of new Set([a.assigneeId, a.reportedBy ?? a.createdBy])) void this.push.send(userId, message);
+      for (const userId of new Set([a.assigneeId, a.reportedBy ?? a.createdBy])) {
+        void this.push.send(userId, a.tenantId, message);
+      }
     }
     return overdue.length;
   }
@@ -230,7 +232,12 @@ export class NonComplianceService {
   private announce(user: AuthUser, a: AssignmentView, title: string, body: string) {
     this.events.publish({ tenantId: tenantOf(user), assigneeId: a.assigneeId, assignmentId: a.id, type: 'updated' });
     if (a.assigneeId !== user.userId) {
-      void this.push.send(a.assigneeId, { category: 'alerts', title, body: body.slice(0, 120), url: `/app/assignments/${a.id}` });
+      void this.push.send(a.assigneeId, tenantOf(user), {
+        category: 'alerts',
+        title,
+        body: body.slice(0, 120),
+        url: `/app/assignments/${a.id}`,
+      });
     }
   }
 

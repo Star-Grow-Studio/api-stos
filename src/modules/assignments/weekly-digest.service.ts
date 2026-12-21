@@ -15,22 +15,24 @@ export class WeeklyDigest {
 
   @Cron('0 7 * * 1', { timeZone: TIME_ZONE })
   async send(): Promise<number> {
-    const rows: { userId: string; completed: number; open: number; overdue: number }[] = await this.dataSource.query(
-      `SELECT tu.user_id AS "userId",
-              count(*) FILTER (WHERE a.completed_at > now() - interval '7 days')::int AS completed,
-              count(*) FILTER (WHERE a.status IN ('pending', 'in_progress'))::int AS open,
-              count(*) FILTER (WHERE a.status IN ('pending', 'in_progress') AND a.due_date < ${TODAY_SQL})::int AS overdue
-         FROM tenant_users tu
-         JOIN roles r ON r.id = tu.role_id
-         JOIN tenants t ON t.id = tu.tenant_id AND t.status = 'active'
-         JOIN assignments a ON a.tenant_id = tu.tenant_id
-          AND (r.code IN ('tenant_admin', 'team_lead') OR a.assignee_id = tu.user_id)
-        WHERE tu.status = 'active'
-        GROUP BY tu.tenant_id, tu.user_id`,
-    );
+    const rows: { userId: string; tenantId: string; completed: number; open: number; overdue: number }[] =
+      await this.dataSource.query(
+        `SELECT tu.user_id AS "userId",
+                tu.tenant_id AS "tenantId",
+                count(*) FILTER (WHERE a.completed_at > now() - interval '7 days')::int AS completed,
+                count(*) FILTER (WHERE a.status IN ('pending', 'in_progress'))::int AS open,
+                count(*) FILTER (WHERE a.status IN ('pending', 'in_progress') AND a.due_date < ${TODAY_SQL})::int AS overdue
+           FROM tenant_users tu
+           JOIN roles r ON r.id = tu.role_id
+           JOIN tenants t ON t.id = tu.tenant_id AND t.status = 'active'
+           JOIN assignments a ON a.tenant_id = tu.tenant_id
+            AND (r.code IN ('tenant_admin', 'team_lead') OR a.assignee_id = tu.user_id)
+          WHERE tu.status = 'active'
+          GROUP BY tu.tenant_id, tu.user_id`,
+      );
     const active = rows.filter((r) => r.completed + r.open > 0);
     for (const row of active) {
-      await this.push.send(row.userId, {
+      await this.push.send(row.userId, row.tenantId, {
         category: 'weekly',
         title: 'Tu resumen semanal',
         body: `${row.completed} completada(s), ${row.open} abierta(s) y ${row.overdue} vencida(s).`,
