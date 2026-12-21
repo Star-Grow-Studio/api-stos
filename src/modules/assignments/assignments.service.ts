@@ -256,7 +256,7 @@ export class AssignmentsService {
   ): void {
     this.events.publish({ tenantId, assigneeId: a.assigneeId, assignmentId: a.id, type: 'created' });
     // Sin esperar: el servicio push no debe demorar la respuesta.
-    void this.push.send(a.assigneeId, {
+    void this.push.send(a.assigneeId, tenantId, {
       category: 'assignments',
       title: `Nueva asignación ${a.code}`,
       body: `${a.title} · ${a.projectName}`,
@@ -355,7 +355,7 @@ export class AssignmentsService {
       [id],
     );
     if (a.createdBy === user.userId) return;
-    void this.push.send(a.createdBy, {
+    void this.push.send(a.createdBy, tenantOf(user), {
       category: 'evidence',
       title: `A-${String(a.number).padStart(3, '0')} completada`,
       body: `${a.title} · ${a.photos} foto(s) de evidencia`,

@@ -85,7 +85,7 @@ export class ReportScheduler {
         body: ready.length === 1 ? ready[0]! : 'Ya puedes revisarlos y descargarlos.',
         url: '/app/reports',
       };
-      await Promise.all(admins.map(({ id }) => this.push.send(id, message)));
+      await Promise.all(admins.map(({ id }) => this.push.send(id, tenantId, message)));
     }
     return ready.length;
   }

@@ -168,7 +168,9 @@ export class AssignmentManagementService {
   }
 
   private notify(userId: string, actor: AuthUser, title: string, body: string, url: string) {
-    if (userId !== actor.userId) void this.push.send(userId, { category: 'assignments', title, body: body.slice(0, 120), url });
+    if (userId !== actor.userId) {
+      void this.push.send(userId, tenantOf(actor), { category: 'assignments', title, body: body.slice(0, 120), url });
+    }
   }
 
   private log(

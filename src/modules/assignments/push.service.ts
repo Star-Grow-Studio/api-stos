@@ -60,8 +60,11 @@ export class PushService {
     ]);
   }
 
-  /** Nunca falla: una notificación no entregada no debe deshacer la operación. */
-  async send(userId: string, message: PushMessage): Promise<void> {
+  /**
+   * Nunca falla: una notificación no entregada no debe deshacer la operación.
+   * La bandeja in-app siempre registra; email y push salen según preferencias.
+   */
+  async send(userId: string, tenantId: string, message: PushMessage): Promise<void> {
     try {
       const [user] = await this.dataSource.query(
         `SELECT email, preferences FROM users WHERE id = $1 AND status = 'active'`,
@@ -69,6 +72,10 @@ export class PushService {
       );
       if (!user) return;
       const { category, ...content } = message;
+      await this.dataSource.query(
+        `INSERT INTO notifications (tenant_id, user_id, category, title, body, url) VALUES ($1, $2, $3, $4, $5, $6)`,
+        [tenantId, userId, category, content.title, content.body, content.url],
+      );
       const channels = mergePreferences(user.preferences).notifications[category];
       if (channels.email) await this.mail.sendNotice(user.email, content.title, content.body, content.url);
       if (!channels.push || !this.publicKey) return;
