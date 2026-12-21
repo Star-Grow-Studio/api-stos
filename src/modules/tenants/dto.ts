@@ -1,5 +1,7 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsEmail,
   IsIn,
   IsInt,
@@ -117,4 +119,26 @@ export class ListTenantsDto extends PaginationDto {
 
 export class AvailabilityQueryDto {
   @IsString() @MinLength(1) @MaxLength(100) subdomain!: string;
+}
+
+/** Recorta, descarta vacíos y quita duplicados de la lista de comentarios rápidos. */
+const trimComments = ({ value }: { value: unknown }): unknown =>
+  Array.isArray(value)
+    ? [
+        ...new Set(
+          value
+            .map((item) => (typeof item === 'string' ? item.trim() : item))
+            .filter((item): item is string => typeof item === 'string' && item.length > 0),
+        ),
+      ]
+    : value;
+
+/** Comentarios rápidos de cierre que el superadmin configura por empresa. */
+export class QuickCommentsDto {
+  @Transform(trimComments)
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  @MaxLength(140, { each: true })
+  comments!: string[];
 }

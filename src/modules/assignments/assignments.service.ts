@@ -13,7 +13,7 @@ import { AuditService } from '../audit/audit.service';
 import { FilesService } from '../files/files.service';
 import type { FileTarget, UploadedFileLike } from '../files/files.types';
 import { AssignmentEvents } from './assignment-events.service';
-import type { CreateAssignmentDto, EvidenceDto, LocationDto } from './dto';
+import type { CompleteDto, CreateAssignmentDto, EvidenceDto, LocationDto } from './dto';
 import { PushService } from './push.service';
 import { TODAY_SQL } from './today';
 import { attachmentScope } from '../requests/attachments';
@@ -173,6 +173,15 @@ export class AssignmentsService {
     );
   }
 
+  /** Comentarios rápidos que la empresa configuró para el cierre de asignaciones. */
+  async quickComments(tenantId: string): Promise<string[]> {
+    const [row] = await this.dataSource.query(
+      `SELECT quick_comments AS "quickComments" FROM tenant_settings WHERE tenant_id = $1`,
+      [tenantId],
+    );
+    return Array.isArray(row?.quickComments) ? row.quickComments : [];
+  }
+
   async create(user: AuthUser, dto: CreateAssignmentDto, ip: string | null): Promise<AssignmentView> {
     const tenantId = tenantOf(user);
     if (!(await this.assignees(tenantId, dto.assigneeId)).length) {
@@ -274,7 +283,14 @@ export class AssignmentsService {
     });
   }
 
-  async complete(user: AuthUser, id: string, ip: string | null, location: LocationDto = {}) {
+  async complete(user: AuthUser, id: string, ip: string | null, dto: CompleteDto) {
+    const comment = dto.comment?.trim();
+    if (!comment) throw new BadRequestException('Agrega una observación para finalizar');
+    const location: LocationDto = {
+      latitude: dto.latitude,
+      longitude: dto.longitude,
+      accuracy: dto.accuracy,
+    };
     const rules = await this.rules(user);
     if (rules.requireLocationToComplete) assertOnSite(await this.own(user, id), location, rules);
     let resolved: RequestEvent | null = null;
@@ -292,6 +308,12 @@ export class AssignmentsService {
         throw new ConflictException(`Sube al menos ${rules.minEvidences} fotos antes de completar`);
       }
       await tx.query(`UPDATE assignments SET status = 'completed', completed_at = now() WHERE id = $1`, [id]);
+      // La constancia del cierre queda en Novedades y observaciones.
+      await tx.query(
+        `INSERT INTO assignment_feedback (assignment_id, parent_id, author_id, category, comment)
+         VALUES ($1, NULL, $2, 'finalizacion', $3)`,
+        [id, user.userId, comment],
+      );
       // Completar subsana los incumplimientos pendientes; quedan en el historial.
       await tx.query(
         `UPDATE assignment_non_compliances SET resolved_at = now() WHERE assignment_id = $1 AND resolved_at IS NULL`,

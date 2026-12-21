@@ -29,6 +29,7 @@ import { AssignmentManagementService } from './assignment-management.service';
 import { AssignmentsService, EVIDENCE_MAX_BYTES } from './assignments.service';
 import {
   CancelDto,
+  CompleteDto,
   CreateAssignmentDto,
   EvidenceDto,
   FeedbackDto,
@@ -78,6 +79,13 @@ export class AssignmentsController {
   @RequirePermissions('assignments:create')
   assignees(@CurrentUser() user: AuthUser) {
     return this.assignments.assignees(tenantOf(user));
+  }
+
+  /** Comentarios rápidos de cierre; debe declararse antes que `GET :id`. */
+  @Get('quick-comments')
+  @RequirePermissions('assignments:read')
+  quickComments(@CurrentUser() user: AuthUser) {
+    return this.assignments.quickComments(tenantOf(user));
   }
 
   @Get(':id')
@@ -166,11 +174,11 @@ export class AssignmentsController {
   @RequirePermissions('assignments:update')
   complete(
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() location: LocationDto,
+    @Body() dto: CompleteDto,
     @CurrentUser() user: AuthUser,
     @ClientIp() ip: string | null,
   ) {
-    return this.assignments.complete(user, id, ip, location);
+    return this.assignments.complete(user, id, ip, dto);
   }
 
   @Get(':id/history')

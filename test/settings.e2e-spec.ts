@@ -139,10 +139,11 @@ describe('Configuración (e2e)', () => {
       http.post(`${one}/evidences`).set(as(employee))
         .field('latitude', '10.99').field('longitude', '-74.8').field('accuracy', '10')
         .attach('file', PNG, 'e.png');
-    await http.post(`${one}/complete`).set(as(employee)).send(here).expect(409);
+    const closing = { ...here, comment: 'Trabajo finalizado sin novedades' };
+    await http.post(`${one}/complete`).set(as(employee)).send(closing).expect(409);
     await upload().expect(201);
     await upload().expect(409);
-    await http.post(`${one}/complete`).set(as(employee)).send(away).expect(403);
-    await http.post(`${one}/complete`).set(as(employee)).send(here).expect(200);
+    await http.post(`${one}/complete`).set(as(employee)).send({ ...away, comment: closing.comment }).expect(403);
+    await http.post(`${one}/complete`).set(as(employee)).send(closing).expect(200);
   });
 });

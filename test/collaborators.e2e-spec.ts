@@ -145,7 +145,7 @@ describe('Colaboradores y evidencias (e2e)', () => {
       http.post(`/api/assignments/${id}/evidences`).set(as(employee))
         .field('latitude', AT.latitude).field('longitude', AT.longitude).field('accuracy', 10)
         .attach('file', PNG, 'otra.png').expect(201);
-    const complete = () => http.post(`/api/assignments/${id}/complete`).set(as(employee)).send({}).expect(200);
+    const complete = () => http.post(`/api/assignments/${id}/complete`).set(as(employee)).send({ comment: 'Evidencias cargadas en campo' }).expect(200);
     const evidence = async () => (await http.get(`/api/evidence/${id}`).set(as(admin)).expect(200)).body;
 
     await photo();
