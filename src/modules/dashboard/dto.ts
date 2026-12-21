@@ -15,6 +15,6 @@ export class DashboardQueryDto {
   activities?: string[];
   @IsOptional() @list() @IsArray() @IsIn(['in_progress', 'completed', 'not_started', 'cancelled'], { each: true })
   projectStatuses?: string[];
-  @IsOptional() @list() @IsArray() @IsIn(['pending', 'in_progress', 'completed', 'cancelled'], { each: true })
+  @IsOptional() @list() @IsArray() @IsIn(['pending', 'in_progress', 'completed', 'cancelled', 'stand_by'], { each: true })
   assignmentStatuses?: string[];
 }

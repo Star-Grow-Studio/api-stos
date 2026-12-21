@@ -291,8 +291,12 @@ export class AssignmentsService {
       longitude: dto.longitude,
       accuracy: dto.accuracy,
     };
+    const current = await this.own(user, id);
+    if (current.status === 'stand_by') {
+      throw new ConflictException('La asignación está en espera; reanúdala para poder finalizar');
+    }
     const rules = await this.rules(user);
-    if (rules.requireLocationToComplete) assertOnSite(await this.own(user, id), location, rules);
+    if (rules.requireLocationToComplete) assertOnSite(current, location, rules);
     let resolved: RequestEvent | null = null;
     const assignment = await this.execute(user, id, ip, 'assignment.completed', 'in_progress', async (tx) => {
       const [{ pending }] = await tx.query(

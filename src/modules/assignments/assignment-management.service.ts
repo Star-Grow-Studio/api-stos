@@ -72,7 +72,14 @@ export class AssignmentManagementService {
       if (fields.length) await this.log(tx, 'assignment.edited', user, id, ip, { fields });
       if (reassigned) {
         // El nuevo responsable debe tomarla; las tareas hechas y las fotos se conservan.
-        await tx.query(`UPDATE assignments SET status = 'pending', started_at = NULL WHERE id = $1`, [id]);
+        // En espera se conserva: reasignar no resume la pausa por sí solo.
+        await tx.query(
+          `UPDATE assignments
+              SET status = CASE WHEN status = 'stand_by' THEN 'stand_by' ELSE 'pending' END,
+                  started_at = NULL
+            WHERE id = $1`,
+          [id],
+        );
         await this.log(tx, 'assignment.reassigned', user, id, ip, { from: before.assigneeName, to: assignee.name });
       }
     });
@@ -148,7 +155,8 @@ export class AssignmentManagementService {
   private async whileOpen(id: string, work: (tx: EntityManager) => Promise<void>): Promise<void> {
     await this.dataSource.transaction(async (tx) => {
       const [row] = await tx.query(`SELECT status FROM assignments WHERE id = $1 FOR UPDATE`, [id]);
-      if (row.status !== 'pending' && row.status !== 'in_progress') {
+      // En espera sigue abierta: se puede editar y reasignar sin salir de la pausa.
+      if (row.status !== 'pending' && row.status !== 'in_progress' && row.status !== 'stand_by') {
         throw new ConflictException('La asignación está cerrada; reábrela para modificarla');
       }
       await work(tx);
