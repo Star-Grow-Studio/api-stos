@@ -18,6 +18,13 @@ export function configureApp(app: INestApplication): void {
       transform: true,
     }),
   );
-  app.enableCors({ origin: ['http://localhost:4200', 'http://localhost:4201'], credentials: true }); // Angular en dev
+  app.enableCors({
+    origin: [
+      'http://localhost:4200', // Angular en dev
+      'http://localhost:4201',
+      'https://star-grow-os.vercel.app', // frontend desplegado en Vercel
+    ],
+    credentials: true,
+  });
   (app as NestExpressApplication).set('trust proxy', 1);
 }
