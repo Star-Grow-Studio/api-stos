@@ -91,6 +91,7 @@ describe('Notificaciones (e2e)', () => {
   it('exige sesión para ver la bandeja', async () => {
     await http.get('/api/notifications').expect(401);
     await http.post('/api/notifications/read-all').expect(401);
+    await http.get('/api/notifications/counter').expect(401);
   });
 
   it('crear una asignación deja el aviso en la bandeja del asignado', async () => {
@@ -126,6 +127,33 @@ describe('Notificaciones (e2e)', () => {
     await http.post(`/api/notifications/${seen[0]}/read`).set(as(admin)).expect(404);
     await http.post('/api/notifications/no-es-uuid/read').set(as(employee)).expect(400);
     await http.get('/api/notifications/no-es-uuid').set(as(employee)).expect(404);
+  });
+
+  it('el contador cuenta toda la bandeja y sigue a la lectura', async () => {
+    const counter = async (token: string) =>
+      (await http.get('/api/notifications/counter').set(as(token)).expect(200)).body as {
+        total: number;
+        unread: number;
+        read: number;
+        byTone: Record<'info' | 'success' | 'warning' | 'danger', number>;
+      };
+    const [{ total, unread }] = await db.query(
+      `SELECT count(*)::int AS total, count(*) FILTER (WHERE read_at IS NULL)::int AS unread
+         FROM notifications WHERE user_id = $1`,
+      [employeeId],
+    );
+
+    const before = await counter(employee);
+    expect(before).toMatchObject({ total, unread, read: total - unread });
+    const { info, success, warning, danger } = before.byTone;
+    expect(info + success + warning + danger).toBe(total);
+    expect(before.unread).toBeGreaterThan(0);
+
+    await http.post(`/api/notifications/${seen[0]}/read`).set(as(employee)).expect(204);
+    const after = await counter(employee);
+    expect(after.total).toBe(before.total);
+    expect(after.unread).toBe(before.unread - 1);
+    expect(after.read).toBe(before.read + 1);
   });
 
   it('marca una, repite sin efecto y cierra todas', async () => {
