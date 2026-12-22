@@ -163,6 +163,51 @@ export class TenantsAdminService {
     };
   }
 
+  /**
+   * Configuración pública del tenant (`GET /api/tenants/:slug/config`): identidad,
+   * marca, módulos habilitados y preferencias regionales, para que el frontend se
+   * pinte con la marca de la empresa antes de iniciar sesión.
+   *
+   * Solo expone lo que ya es visible en la pantalla de login: nada de contacto,
+   * plan, límites ni usuarios. Un tenant suspendido o cancelado responde 404
+   * igual que uno que no existe, para no revelar su estado.
+   */
+  async publicConfig(rawSlug: string) {
+    const slug = rawSlug.trim().toLowerCase();
+    const [row]: TenantRawRow[] = await this.dataSource.query(
+      `${TENANT_SELECT} WHERE (t.slug = $1 OR t.subdomain = $1) AND t.status = 'active'
+        ORDER BY (t.slug = $1) DESC LIMIT 1`,
+      [slug],
+    );
+    if (!row) throw new NotFoundException('Tenant no encontrado');
+
+    // Los mismos módulos que habilita AccessService (activos y del plan), para que
+    // el menú no muestre nada que la API después rechace.
+    const modules: { code: string }[] = await this.dataSource.query(
+      `SELECT m.code FROM plan_modules pm JOIN modules m ON m.id = pm.module_id AND m.is_active
+        WHERE pm.plan_id = $1`,
+      [row.planId],
+    );
+    const features: Record<string, boolean> = Object.fromEntries(modules.map((m) => [m.code, true]));
+
+    const { branding, settings } = this.formatTenant(row);
+    return {
+      tenant: {
+        id: row.id,
+        slug: row.slug,
+        name: row.name,
+        ...(row.legalName ? { legalName: row.legalName } : {}),
+        status: 'active' as const,
+        locale: row.locale,
+        timezone: row.timezone,
+        ...(row.customDomain ? { domain: row.customDomain } : {}),
+      },
+      branding,
+      features,
+      settings,
+    };
+  }
+
   async get(idOrSlug: string) {
     const tenantId = await this.resolveTenantId(idOrSlug);
     const [row]: TenantRawRow[] = await this.dataSource.query(
