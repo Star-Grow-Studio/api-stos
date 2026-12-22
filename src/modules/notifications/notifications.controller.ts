@@ -24,6 +24,15 @@ interface NotificationRow {
   createdAt: Date;
 }
 
+interface CounterRow {
+  total: number;
+  unread: number;
+  info: number;
+  success: number;
+  warning: number;
+  danger: number;
+}
+
 /** Tono del feed por categoría: así lo presenta el frontend. */
 const TONE_BY_CATEGORY: Record<string, string> = {
   assignments: 'info',
@@ -43,7 +52,37 @@ const TONE_BY_CATEGORY: Record<string, string> = {
 export class NotificationsController {
   constructor(private readonly dataSource: DataSource) {}
 
-  /** Más recientes primero; el contador de no leídas lo calcula el cliente. */
+  /**
+   * Contadores de la bandeja sobre todas las filas del usuario en el tenant,
+   * no solo las 100 que devuelve el listado: alimenta la insignia de la
+   * campana y los indicadores de la página. El tono sigue TONE_BY_CATEGORY.
+   */
+  @AuthOnly()
+  @Get('counter')
+  async counter(@CurrentUser() user: AuthUser) {
+    const tenantId = tenantOf(user);
+    const warning = categoriesWithTone('warning');
+    const success = categoriesWithTone('success');
+    const [row]: CounterRow[] = await this.dataSource.query(
+      `SELECT count(*)::int                                                AS total,
+              count(*) FILTER (WHERE read_at IS NULL)::int                AS unread,
+              count(*) FILTER (WHERE category = ANY($3::text[]))::int     AS warning,
+              count(*) FILTER (WHERE category = ANY($4::text[]))::int     AS success,
+              count(*) FILTER (WHERE NOT category = ANY($3::text[] || $4::text[]))::int AS info,
+              0                                                           AS danger
+         FROM notifications
+        WHERE tenant_id = $1 AND user_id = $2`,
+      [tenantId, user.userId, warning, success],
+    );
+    return {
+      total: row.total,
+      unread: row.unread,
+      read: row.total - row.unread,
+      byTone: { info: row.info, success: row.success, warning: row.warning, danger: row.danger },
+    };
+  }
+
+  /** Más recientes primero; los totales están en GET /notifications/counter. */
   @AuthOnly()
   @Get()
   async list(@CurrentUser() user: AuthUser) {
@@ -93,4 +132,9 @@ export class NotificationsController {
       [tenantId, user.userId],
     );
   }
+}
+
+/** Categorías que el feed presenta con el tono dado. */
+function categoriesWithTone(tone: string): string[] {
+  return Object.keys(TONE_BY_CATEGORY).filter((category) => TONE_BY_CATEGORY[category] === tone);
 }

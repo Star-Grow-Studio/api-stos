@@ -40,10 +40,11 @@ export class DashboardService {
     if (from > to) throw new BadRequestException('El periodo está invertido');
     const scope = await this.scope(user);
 
-    const [summary, productivity, projects, assignments, activity, options] = await Promise.all([
+    const [summary, productivity, compliance, projectActivity, assignments, activity, options] = await Promise.all([
       this.summary(scope, query, from, to),
       this.productivity(scope, query, from, to),
-      this.projects(scope, query),
+      this.compliance(scope, query, from, to),
+      this.projectActivity(scope, query, from, to),
       this.recentAssignments(scope, query),
       this.activity(scope, query, from, to),
       this.options(scope),
@@ -55,8 +56,8 @@ export class DashboardService {
       summary,
       analytics: {
         productivity,
-        projectStatus: projects?.status ?? null,
-        recentProjects: projects?.recent ?? null,
+        compliance,
+        projectActivity,
         recentAssignments: assignments,
         recentNotifications: activity,
       },
@@ -242,24 +243,94 @@ export class DashboardService {
     };
   }
 
-  private async projects(scope: Scope, query: DashboardQueryDto) {
+  /**
+   * Cumplimiento de lo que vencía en el periodo: a tiempo, con retraso,
+   * vencido sin cerrar o todavía en plazo. Cambia día a día con el trabajo, a
+   * diferencia del estado del portafolio. `rate` es el porcentaje a tiempo
+   * sobre lo que ya debía estar cerrado (`null` si aún no vence nada).
+   */
+  private async compliance(scope: Scope, query: DashboardQueryDto, from: string, to: string) {
+    if (!scope.assignments) return null;
+    const { params, add, fromSql, where } = this.assignmentWhere(scope, query);
+    const start = add(from);
+    const end = add(to);
+    const done = localDay('a.completed_at');
+    const [row]: { onTime: number; late: number; overdue: number; onTrack: number }[] =
+      await this.dataSource.query(
+        `SELECT count(*) FILTER (WHERE a.status = 'completed' AND ${done} <= a.due_date)::int AS "onTime",
+                count(*) FILTER (WHERE a.status = 'completed' AND ${done} > a.due_date)::int AS late,
+                count(*) FILTER (WHERE a.status IN ('pending', 'in_progress', 'stand_by')
+                                   AND a.due_date < ${TODAY_SQL})::int AS overdue,
+                count(*) FILTER (WHERE a.status IN ('pending', 'in_progress', 'stand_by')
+                                   AND a.due_date >= ${TODAY_SQL})::int AS "onTrack"
+           ${fromSql}
+          WHERE ${where} AND a.status <> 'cancelled' AND a.due_date BETWEEN ${start} AND ${end}`,
+        params,
+      );
+    const settled = row.onTime + row.late + row.overdue;
+    return {
+      ...row,
+      total: settled + row.onTrack,
+      rate: settled ? Math.round((100 * row.onTime) / settled) : null,
+    };
+  }
+
+  /**
+   * Los proyectos con más movimiento en el periodo (asignaciones que vencían,
+   * cerradas, creadas y fotos subidas), con su avance sobre lo que vencía y lo
+   * que quedó vencido. Solo para quien ve el portafolio.
+   */
+  private async projectActivity(scope: Scope, query: DashboardQueryDto, from: string, to: string) {
     if (!scope.projects) return null;
-    const { params, where } = this.projectWhere(scope, query);
-    const [counts, recent] = await Promise.all([
-      this.dataSource.query(
-        `SELECT count(*) FILTER (WHERE p.status = 'completed')::int AS completed,
-                count(*) FILTER (WHERE p.status = 'in_progress')::int AS "inProgress",
-                count(*) FILTER (WHERE p.status = 'not_started')::int AS "notStarted",
-                count(*) FILTER (WHERE p.status = 'cancelled')::int AS cancelled
-           FROM projects p WHERE ${where}`,
-        params,
-      ),
-      this.dataSource.query(
-        `SELECT p.id, p.name, p.status FROM projects p WHERE ${where} ORDER BY p.updated_at DESC LIMIT 5`,
-        params,
-      ),
-    ]);
-    return { status: counts[0], recent };
+    const { params, add, fromSql, where } = this.assignmentWhere(scope, query);
+    let scoped = where;
+    if (scope.projects !== 'tenant') {
+      const me = add(scope.userId);
+      scoped += ` AND (a.assignee_id = ${me} OR EXISTS (SELECT 1 FROM project_members m
+                        WHERE m.project_id = p.id AND m.user_id = ${me}))`;
+    }
+    const start = add(from);
+    const end = add(to);
+    const inPeriod = (column: string) => `${localDay(column)} BETWEEN ${start} AND ${end}`;
+    const rows: {
+      id: string;
+      name: string;
+      code: string;
+      due: number;
+      done: number;
+      overdue: number;
+      evidences: number;
+    }[] = await this.dataSource.query(
+      `WITH scoped AS (
+         SELECT a.id, a.project_id, a.status, a.due_date, a.completed_at, a.created_at
+           ${fromSql} WHERE ${scoped} AND a.status <> 'cancelled'),
+       photos AS (
+         SELECT s.project_id, count(*)::int AS n
+           FROM files f JOIN scoped s ON f.entity_type = 'assignment' AND f.entity_id = s.id
+          WHERE f.tenant_id = $1 AND ${inPeriod('f.created_at')}
+          GROUP BY 1),
+       totals AS (
+         SELECT project_id,
+                count(*) FILTER (WHERE due_date BETWEEN ${start} AND ${end})::int AS due,
+                count(*) FILTER (WHERE due_date BETWEEN ${start} AND ${end} AND status = 'completed')::int AS done,
+                count(*) FILTER (WHERE due_date BETWEEN ${start} AND ${end} AND due_date < ${TODAY_SQL}
+                                   AND status IN ('pending', 'in_progress', 'stand_by'))::int AS overdue,
+                count(*) FILTER (WHERE status = 'completed' AND ${inPeriod('completed_at')})::int AS closed,
+                count(*) FILTER (WHERE ${inPeriod('created_at')})::int AS created
+           FROM scoped GROUP BY 1)
+       SELECT p.id, p.name, p.code, t.due, t.done, t.overdue, COALESCE(ph.n, 0) AS evidences
+         FROM totals t
+         JOIN projects p ON p.id = t.project_id
+         LEFT JOIN photos ph ON ph.project_id = t.project_id
+        WHERE t.due + t.closed + t.created + COALESCE(ph.n, 0) > 0
+        ORDER BY t.due + t.closed + t.created + COALESCE(ph.n, 0) DESC, p.name
+        LIMIT 5`,
+      params,
+    );
+    return rows.map((row) => ({
+      ...row,
+      progress: row.due ? Math.round((100 * row.done) / row.due) : null,
+    }));
   }
 
   private recentAssignments(scope: Scope, query: DashboardQueryDto) {

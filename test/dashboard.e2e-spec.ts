@@ -64,11 +64,23 @@ describe('Panel (e2e)', () => {
     expect(admin.scope).toBe('tenant');
     expect(admin.summary.activeCollaborators).toBeGreaterThan(0);
     expect(admin.analytics.productivity.points).toHaveLength(8);
+    expect(admin.analytics.compliance).toMatchObject({
+      onTime: expect.any(Number),
+      late: expect.any(Number),
+      overdue: expect.any(Number),
+      onTrack: expect.any(Number),
+    });
+    const { onTime, late, overdue, onTrack, total } = admin.analytics.compliance;
+    expect(onTime + late + overdue + onTrack).toBe(total);
+    expect(Array.isArray(admin.analytics.projectActivity)).toBe(true);
+    expect(admin.analytics.projectActivity.length).toBeLessThanOrEqual(5);
 
     const employee = await panel('employee');
     expect(employee.scope).toBe('own');
     expect(employee.summary).toMatchObject({ pendingAssignments: 0, activeProjects: null, activeCollaborators: null });
-    expect(employee.analytics.projectStatus).toBeNull();
+    // El colaborador ve su propio cumplimiento, pero no el portafolio.
+    expect(employee.analytics.compliance).not.toBeNull();
+    expect(employee.analytics.projectActivity).toBeNull();
     expect(employee.analytics.recentAssignments).toEqual([]);
     expect(employee.options.employees).toEqual([]);
 
@@ -76,6 +88,7 @@ describe('Panel (e2e)', () => {
     expect(owner.scope).toBe('none');
     expect(owner.summary).toMatchObject({ activeProjects: 0, pendingAssignments: null, openRequests: null });
     expect(owner.analytics.productivity).toBeNull();
+    expect(owner.analytics.compliance).toBeNull();
   });
 
   it('acepta filtros y periodos largos, y rechaza uno invertido', async () => {
