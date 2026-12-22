@@ -659,6 +659,26 @@ Comprobaciones que validan el diseño de punta a punta (todas con los usuarios d
 - **Regla de subconjunto estricta**: un rol de gestión de usuarios sin permisos de negocio (tipo «RRHH») no podría asignar roles operativos. Alternativa: lista explícita `canAssign` por rol.
 - **Cambiar de plan** valida contra usuarios activos pero no contra invitaciones pendientes; se corrige al aceptar, porque el cupo se vuelve a verificar.
 - **Sin CRUD de `platform_admins`**: el permiso `platform-admins:manage` existe pero no hay endpoints.
+
+### Bootstrap inicial del superadministrador
+
+El comando de un solo uso `npm run admin:bootstrap` crea `stargrow2025@gmail.com` (Star Grow Studio) como `super_admin` de plataforma. Requiere `NODE_ENV=production`, una terminal interactiva, la conexión de producción configurada y que las migraciones y el catálogo de acceso ya estén aplicados. Pide la contraseña dos veces sin mostrarla, exige 12 caracteres, guarda un hash Argon2, fuerza el cambio de contraseña al primer inicio y registra auditoría. Si el correo ya existe, se detiene sin cambiar la cuenta.
+
+En el servidor, después de desplegar una build que incluya el comando, ejecútalo una sola vez desde el directorio del backend con sus variables de producción cargadas:
+
+```bash
+NODE_ENV=production node dist/database/bootstrap-platform-admin.js
+```
+
+En PowerShell:
+
+```powershell
+$env:NODE_ENV = 'production'
+node dist/database/bootstrap-platform-admin.js
+Remove-Item Env:NODE_ENV
+```
+
+No uses `npm run seed` en producción. La contraseña se escribe en el prompt oculto y no debe ponerse en argumentos, archivos ni logs.
 - **Sin cambio de correo** de una cuenta.
 - **Abuso del correo de invitación** acotado por cupos, cooldown y rate limit; con registro abierto de tenants, añadir un tope diario por tenant.
 
