@@ -24,7 +24,8 @@
     "migration:run:prod": "typeorm migration:run -d dist/database/data-source.js",
     "migration:revert": "npm run typeorm -- migration:revert",
     "migration:show": "npm run typeorm -- migration:show",
-    "seed": "ts-node src/database/seed.ts"
+    "seed": "ts-node src/database/seed.ts",
+    "admin:bootstrap": "ts-node src/database/bootstrap-platform-admin.ts"
   },
   "dependencies": {
     "@nestjs/common": "^12.0.1",
