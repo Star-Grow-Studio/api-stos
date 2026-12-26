@@ -1,3 +1,4 @@
+import { TAKEN_AT } from '../files/files.types';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 
@@ -307,7 +308,7 @@ export class DashboardService {
        photos AS (
          SELECT s.project_id, count(*)::int AS n
            FROM files f JOIN scoped s ON f.entity_type = 'assignment' AND f.entity_id = s.id
-          WHERE f.tenant_id = $1 AND ${inPeriod('f.created_at')}
+          WHERE f.tenant_id = $1 AND ${inPeriod(TAKEN_AT)}
           GROUP BY 1),
        totals AS (
          SELECT project_id,
@@ -337,14 +338,15 @@ export class DashboardService {
     if (!scope.assignments) return Promise.resolve(null);
     const { params, fromSql, where } = this.assignmentWhere(scope, query);
     return this.dataSource.query(
-      `SELECT a.id, p.name AS "projectName", p.code AS "projectCode", a.title AS activity, a.status,
+      `SELECT a.id, 'A-' || to_char(a.number, 'FM999999000') AS code, p.name AS "projectName", p.code AS "projectCode",
+              a.title AS activity, a.status, a.priority, to_char(a.due_date, 'YYYY-MM-DD') AS "dueDate",
+              a.status IN ('pending', 'in_progress') AND a.due_date < ${TODAY_SQL} AS overdue,
               trim(concat(u.first_name, ' ', u.last_name)) AS employee,
-              a.updated_at AS "scheduledAt",
               CASE WHEN a.status = 'completed' THEN 100 ELSE COALESCE((
                 SELECT round(100.0 * count(t.completed_at) / NULLIF(count(*), 0))::int
                   FROM assignment_tasks t WHERE t.assignment_id = a.id), 0) END AS progress
          ${fromSql} JOIN users u ON u.id = a.assignee_id
-        WHERE ${where} ORDER BY a.updated_at DESC LIMIT 3`,
+        WHERE ${where} ORDER BY a.updated_at DESC LIMIT 5`,
       params,
     );
   }

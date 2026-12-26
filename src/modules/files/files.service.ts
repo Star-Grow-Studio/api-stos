@@ -9,7 +9,7 @@ import {
   BadRequestException,
   PayloadTooLargeException,
 } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
 import { AuditService } from '../audit/audit.service';
 import { FileUrlSigner } from './file-url-signer';
@@ -62,6 +62,8 @@ export class FilesService {
     /** `userId` nulo: carga anónima desde un portal público. */
     actor: { userId: string | null },
     ip: string | null,
+    /** Se ejecuta en la misma transacción, con la carga ya admitida y antes de guardarla. */
+    beforeSave?: (tx: EntityManager) => Promise<void>,
   ): Promise<FileView[]> {
     const rules = this.rulesOf(scope);
     if (files.length === 0) throw new BadRequestException('Adjunta al menos un archivo');
@@ -93,6 +95,7 @@ export class FilesService {
         const tenant = await this.repository.lockTenantStorage(tx, scope.tenantId);
         if (!tenant || tenant.status !== 'active') throw new ForbiddenException('El tenant no está activo');
         await this.assertEntity(scope, true, tx);
+        await beforeSave?.(tx);
 
         const current = await this.repository.count(
           tx, scope.tenantId, scope.target.entityType, scope.entityId, scope.collection,

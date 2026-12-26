@@ -46,3 +46,6 @@ export interface UploadedFileLike {
   buffer: Buffer;
   size: number;
 }
+
+/** Cuándo se tomó una evidencia (alias `f`): sin conexión, llega mucho después de tomarla. */
+export const TAKEN_AT = `coalesce((f.metadata->>'capturedAt')::timestamptz, f.created_at)`;

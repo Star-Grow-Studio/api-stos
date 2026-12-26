@@ -20,7 +20,7 @@ const SELECT = `
          r.status, r.priority, r.assignee_id AS "assignedEmployeeId",
          nullif(trim(concat(u.first_name, ' ', u.last_name)), '') AS "assignedEmployeeName",
          r.assignment_id AS "associatedAssignmentId",
-         'A-' || lpad(g.number::text, 3, '0') AS "associatedAssignmentCode",
+         'A-' || to_char(g.number, 'FM999999000') AS "associatedAssignmentCode",
          r.rejection_reason AS "rejectionReason", r.resolution_description AS "resolutionDescription",
          r.tracking_token AS "privateTrackingToken", r.created_at AS "createdAt", r.updated_at AS "updatedAt",
          r.resolved_at AS "resolvedAt", r.closed_at AS "closedAt"

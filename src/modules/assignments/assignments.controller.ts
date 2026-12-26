@@ -42,7 +42,9 @@ import {
   UpdateAssignmentDto,
   LocationDto,
 } from './dto';
+import { Operation, type FieldOperation } from './field-operation';
 import { NonComplianceService } from './non-compliance.service';
+import { OfflinePackService } from './offline-pack.service';
 import { PushService } from './push.service';
 
 @Controller('assignments')
@@ -53,6 +55,7 @@ export class AssignmentsController {
     private readonly feedback: AssignmentFeedbackService,
     private readonly nonCompliance: NonComplianceService,
     private readonly management: AssignmentManagementService,
+    private readonly offlinePack: OfflinePackService,
   ) {}
 
   @Get()
@@ -86,6 +89,13 @@ export class AssignmentsController {
   @RequirePermissions('assignments:read')
   quickComments(@CurrentUser() user: AuthUser) {
     return this.assignments.quickComments(tenantOf(user));
+  }
+
+  /** Trabajo pendiente del colaborador, para consultarlo sin conexión. */
+  @Get('offline-pack')
+  @RequirePermissions('assignments:read')
+  pack(@CurrentUser() user: AuthUser) {
+    return this.offlinePack.build(user);
   }
 
   @Get(':id')
@@ -153,8 +163,9 @@ export class AssignmentsController {
     @Body() location: LocationDto,
     @CurrentUser() user: AuthUser,
     @ClientIp() ip: string | null,
+    @Operation() operation: FieldOperation,
   ) {
-    return this.assignments.start(user, id, ip, location);
+    return this.assignments.start(user, id, ip, location, operation);
   }
 
   @Patch(':id/tasks/:taskId')
@@ -165,8 +176,9 @@ export class AssignmentsController {
     @Body() dto: ToggleTaskDto,
     @CurrentUser() user: AuthUser,
     @ClientIp() ip: string | null,
+    @Operation() operation: FieldOperation,
   ) {
-    return this.assignments.toggleTask(user, id, taskId, dto.completed, ip);
+    return this.assignments.toggleTask(user, id, taskId, dto.completed, ip, operation);
   }
 
   @Post(':id/complete')
@@ -177,8 +189,9 @@ export class AssignmentsController {
     @Body() dto: CompleteDto,
     @CurrentUser() user: AuthUser,
     @ClientIp() ip: string | null,
+    @Operation() operation: FieldOperation,
   ) {
-    return this.assignments.complete(user, id, ip, dto);
+    return this.assignments.complete(user, id, ip, dto, operation);
   }
 
   @Get(':id/history')
@@ -235,8 +248,9 @@ export class AssignmentsController {
     @Body() dto: FeedbackDto,
     @CurrentUser() user: AuthUser,
     @ClientIp() ip: string | null,
+    @Operation() operation: FieldOperation,
   ) {
-    return this.feedback.add(user, id, { comment: dto.comment, category: dto.category }, ip);
+    return this.feedback.add(user, id, { comment: dto.comment, category: dto.category }, ip, operation);
   }
 
   @Post(':id/feedback/:feedbackId/replies')
@@ -247,8 +261,9 @@ export class AssignmentsController {
     @Body() dto: ReplyDto,
     @CurrentUser() user: AuthUser,
     @ClientIp() ip: string | null,
+    @Operation() operation: FieldOperation,
   ) {
-    return this.feedback.add(user, id, { comment: dto.comment, parentId }, ip);
+    return this.feedback.add(user, id, { comment: dto.comment, parentId }, ip, operation);
   }
 
   @Get(':id/request-photos')
@@ -272,8 +287,9 @@ export class AssignmentsController {
     @Body() dto: EvidenceDto,
     @CurrentUser() user: AuthUser,
     @ClientIp() ip: string | null,
+    @Operation() operation: FieldOperation,
   ) {
-    return this.assignments.addEvidence(user, id, file, dto, ip);
+    return this.assignments.addEvidence(user, id, file, dto, ip, operation);
   }
 }
 

@@ -1,3 +1,4 @@
+import { TAKEN_AT } from '../files/files.types';
 import type { DataSource } from 'typeorm';
 
 import { TIME_ZONE } from '../assignments/today';
@@ -62,7 +63,7 @@ const REQUEST_STATUS: Record<string, string> = {
 
 const day = (column: string) => `to_char((${column}) AT TIME ZONE '${TIME_ZONE}', 'YYYY-MM-DD')`;
 const within = (column: string) => `((${column}) AT TIME ZONE '${TIME_ZONE}')::date BETWEEN $3 AND $4`;
-const CODE = `'A-' || lpad(a.number::text, 3, '0')`;
+const CODE = `'A-' || to_char(a.number, 'FM999999000')`;
 const person = (alias: string) => `trim(concat(${alias}.first_name, ' ', ${alias}.last_name))`;
 /** Proyectos vigentes de la empresa, o solo el elegido ($1 empresa, $2 proyecto). */
 const PROJECT = `JOIN projects p ON p.id = a.project_id AND p.archived_at IS NULL AND ($2::uuid IS NULL OR p.id = $2)`;
@@ -115,7 +116,7 @@ export async function buildSnapshot(db: DataSource, input: SnapshotInput, option
     `SELECT count(*)::int AS photos FROM files f
        JOIN assignments a ON a.id = f.entity_id AND a.tenant_id = f.tenant_id ${PROJECT}
       WHERE f.tenant_id = $1 AND f.entity_type = 'assignment' AND f.collection = 'evidences'
-        AND ${within('f.created_at')}`,
+        AND ${within(TAKEN_AT)}`,
     params,
   );
 
@@ -194,12 +195,12 @@ export async function buildSnapshot(db: DataSource, input: SnapshotInput, option
       : '';
     const rows = await query(
       `SELECT f.id, ${CODE} AS code, a.title, p.name AS project, ${person('u')} AS assignee,
-              ${day('f.created_at')} AS date
+              ${day(TAKEN_AT)} AS date
          FROM files f
          JOIN assignments a ON a.id = f.entity_id AND a.tenant_id = f.tenant_id ${PROJECT}
          JOIN users u ON u.id = a.assignee_id
         WHERE f.tenant_id = $1 AND f.entity_type = 'assignment' AND f.collection = 'evidences'
-          AND ${within('f.created_at')} ${approved}
+          AND ${within(TAKEN_AT)} ${approved}
         ORDER BY a.number, f.created_at`,
     );
     const groups = new Map<string, EvidenceGroup>();

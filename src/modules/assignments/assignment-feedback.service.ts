@@ -1,14 +1,16 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
 import { tenantOf } from '../../common/auth/tenant-of';
 import { AccessService } from '../access-control/access.service';
 import { AuditService } from '../audit/audit.service';
 import { FilesService } from '../files/files.service';
 import { observationPhotos, type ObservationPhoto } from '../requests/observations';
+import type { RequestEvent } from '../requests/request-events.service';
 import { RequestLink } from '../requests/request-link.service';
 import { AssignmentEvents } from './assignment-events.service';
 import { AssignmentsService } from './assignments.service';
+import { NOW, RepeatedOperation, alreadyApplied, applyOnce, type FieldOperation } from './field-operation';
 import { PushService } from './push.service';
 
 export interface FeedbackReply {
@@ -112,17 +114,24 @@ export class AssignmentFeedbackService {
     assignmentId: string,
     entry: { comment: string; category?: string; parentId?: string },
     ip: string | null,
+    operation: FieldOperation = NOW,
   ): Promise<FeedbackPost[]> {
+    if (await alreadyApplied(this.dataSource, user.userId, assignmentId, operation)) return this.list(user, assignmentId);
     const assignment = await this.assignments.get(user, assignmentId);
     const isAssignee = assignment.assigneeId === user.userId;
     if (!isAssignee && !(await this.access.getAccess(user))?.permissions.includes('assignments:create')) {
       throw new ForbiddenException('Solo el colaborador asignado o un administrador pueden publicar');
     }
 
-    const toClient = await this.dataSource.transaction(async (tx) => {
+    const action = entry.parentId ? 'assignment.feedback_replied' : 'assignment.feedback_posted';
+    const post = async (tx: EntityManager) => {
+      const at = await applyOnce(tx, user.userId, assignmentId, action, operation);
       // Lo que se responde a una observación del solicitante va a la novedad: él también lo lee.
       const answered = entry.parentId
-        ? await this.requestLink.answer(tx, assignmentId, entry.parentId, user.userId, entry.comment)
+        ? await this.requestLink.answer(tx, assignmentId, entry.parentId, user.userId, entry.comment, {
+            id: operation.id,
+            at,
+          })
         : null;
       if (entry.parentId && !answered) {
         const [parent] = await tx.query(
@@ -133,14 +142,14 @@ export class AssignmentFeedbackService {
       }
       if (!answered) {
         await tx.query(
-          `INSERT INTO assignment_feedback (assignment_id, parent_id, author_id, category, comment)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [assignmentId, entry.parentId ?? null, user.userId, entry.category ?? null, entry.comment],
+          `INSERT INTO assignment_feedback (id, assignment_id, parent_id, author_id, category, comment, created_at)
+           VALUES (coalesce($6::uuid, gen_random_uuid()), $1, $2, $3, $4, $5, $7)`,
+          [assignmentId, entry.parentId ?? null, user.userId, entry.category ?? null, entry.comment, operation.id, at],
         );
       }
       await this.audit.log(
         {
-          action: entry.parentId ? 'assignment.feedback_replied' : 'assignment.feedback_posted',
+          action,
           actorId: user.userId,
           tenantId: tenantOf(user),
           entityType: 'assignment',
@@ -150,7 +159,14 @@ export class AssignmentFeedbackService {
         tx,
       );
       return answered;
-    });
+    };
+    let toClient: RequestEvent | null;
+    try {
+      toClient = await this.dataSource.transaction(post);
+    } catch (error) {
+      if (error instanceof RepeatedOperation) return this.list(user, assignmentId);
+      throw error;
+    }
     this.requestLink.publish(toClient);
 
     this.events.publish({

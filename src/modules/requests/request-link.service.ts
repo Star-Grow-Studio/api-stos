@@ -49,6 +49,8 @@ export class RequestLink {
     observationId: string,
     userId: string,
     content: string,
+    /** Identificador y momento de una respuesta escrita sin conexión. */
+    origin: { id: string | null; at: Date },
   ): Promise<RequestEvent | null> {
     const [rows] = await tx.query(
       `UPDATE requests r SET updated_at = now()
@@ -57,7 +59,7 @@ export class RequestLink {
         RETURNING r.id, r.tenant_id AS "tenantId", r.assignee_id AS "assigneeId"`,
       [assignmentId, observationId],
     );
-    return this.record(tx, rows[0], userId, content, { observationId }, 'public_response');
+    return this.record(tx, rows[0], userId, content, { observationId }, 'public_response', origin);
   }
 
   publish(event: RequestEvent | null): void {
@@ -71,12 +73,13 @@ export class RequestLink {
     content: string,
     metadata: Record<string, unknown>,
     type: 'status_change' | 'public_response' = 'status_change',
+    origin?: { id: string | null; at: Date },
   ): Promise<RequestEvent | null> {
     if (!request) return null;
     await tx.query(
-      `INSERT INTO request_activities (request_id, type, author_id, content, metadata)
-       VALUES ($1, $5, $2, $3, $4)`,
-      [request.id, userId, content, JSON.stringify(metadata), type],
+      `INSERT INTO request_activities (id, request_id, type, author_id, content, metadata, created_at)
+       VALUES (coalesce($6::uuid, gen_random_uuid()), $1, $5, $2, $3, $4, coalesce($7, clock_timestamp()))`,
+      [request.id, userId, content, JSON.stringify(metadata), type, origin?.id ?? null, origin?.at ?? null],
     );
     return { tenantId: request.tenantId, requestId: request.id, userIds: [request.assigneeId], isPublic: true };
   }

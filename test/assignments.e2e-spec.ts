@@ -1,5 +1,6 @@
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import request from 'supertest';
@@ -115,12 +116,86 @@ describe('Asignaciones (e2e)', () => {
     await http.post(`/api/assignments/${assignment.id}/start`).set(as(employee)).expect(409);
   });
 
+  it('el paquete sin conexión trae el detalle solo a quien ejecuta', async () => {
+    type Pack = { assignments: { id: string }[]; quickComments: string[]; details: Record<string, any>[] };
+    const pack = async (who: string) =>
+      (await http.get('/api/assignments/offline-pack').set(as(who)).expect(200)).body as Pack;
+    const mine = await pack(employee);
+    expect(mine.assignments.map((a) => a.id)).toContain(assignment.id);
+    const detail = mine.details.find((d) => d.assignment.id === assignment.id)!;
+    const url = `/api/assignments/${assignment.id}`;
+    // Misma forma que cada endpoint por separado.
+    expect(detail.assignment).toEqual((await http.get(url).set(as(employee)).expect(200)).body);
+    expect(detail.history).toEqual((await http.get(`${url}/history`).set(as(employee)).expect(200)).body);
+    expect(detail).toMatchObject({ evidences: [], requestPhotos: [], feedback: [] });
+    expect((await pack(admin)).details.some((d) => d.assignment.id === assignment.id)).toBe(false);
+  });
+
   it('solo acepta fotos dentro del perímetro y máximo 5', async () => {
     const far = await upload(4.61).expect(403);
     expect(far.body.message).toContain('150 m');
     await upload(4.6, admin).expect(403);
     for (let i = 0; i < 5; i += 1) await upload(4.6005).expect(201);
     await upload(4.6).expect(409);
+  });
+
+  it('lo hecho sin conexión se aplica una sola vez y con su hora real', async () => {
+    const other = (await http.post('/api/assignments').set(as(admin)).send({ ...body(), tasks: ['Revisar'] }).expect(201))
+      .body as typeof assignment;
+    const url = `/api/assignments/${other.id}`;
+    // Creada hace dos días, para que quepa lo que se hizo sin red.
+    await db.query(`UPDATE assignments SET created_at = now() - interval '2 days' WHERE id = $1`, [other.id]);
+    const HOUR = 3_600_000;
+    const op = (hoursAgo: number, id = randomUUID()) => ({
+      ...as(employee),
+      'X-Operation-Id': id,
+      'X-Operation-Age': String(hoursAgo * HOUR),
+    });
+    const hoursSince = (date: string) => Math.round((Date.now() - Date.parse(date)) / HOUR);
+
+    const start = op(5);
+    const started = (await http.post(`${url}/start`).set(start).expect(200)).body;
+    expect(hoursSince(started.startedAt)).toBe(5);
+    // Repetida, incluso en paralelo, responde bien y no cambia nada.
+    const again = await Promise.all([1, 2, 3].map(() => http.post(`${url}/start`).set(start).expect(200)));
+    for (const { body: same } of again) expect(same.startedAt).toBe(started.startedAt);
+    await http.post(`/api/assignments/${assignment.id}/start`).set(start).expect(409);
+
+    // Nunca antes del inicio.
+    const photo = (headers: Record<string, string>) =>
+      http
+        .post(`${url}/evidences`)
+        .set(headers)
+        .field('latitude', '4.6')
+        .field('longitude', '-74.08')
+        .field('accuracy', '10')
+        .attach('file', PNG, 'foto.png')
+        .expect(201);
+    const first = op(4);
+    const sameTime = await Promise.all([photo(first), photo(first), photo(first)]);
+    expect(new Set(sameTime.map((r) => r.body.id)).size).toBe(1);
+    await photo(op(40));
+    const photos = (await http.get(`${url}/evidences`).set(as(employee)).expect(200)).body;
+    expect(photos.map((p: { metadata: { capturedAt: string } }) => hoursSince(p.metadata.capturedAt))).toEqual([4, 5]);
+
+    const post = op(3);
+    const note = { category: 'acceso', comment: 'Portón cerrado' };
+    await http.post(`${url}/feedback`).set(post).send(note).expect(201);
+    const [saved, ...rest] = (await http.post(`${url}/feedback`).set(post).send(note).expect(201)).body;
+    expect(rest).toEqual([]);
+    expect(saved.id).toBe(post['X-Operation-Id']);
+    expect(hoursSince(saved.createdAt)).toBe(3);
+
+    await http.patch(`${url}/tasks/${other.tasks[0].id}`).set(op(2)).send({ completed: true }).expect(200);
+    const close = op(1);
+    const complete = () => http.post(`${url}/complete`).set(close).send({ comment: 'Listo' }).expect(200);
+    const done = (await complete()).body;
+    expect(hoursSince(done.completedAt)).toBe(1);
+    expect((await complete()).body.completedAt).toBe(done.completedAt);
+    expect((await http.get(`${url}/feedback`).set(as(employee)).expect(200)).body).toHaveLength(2);
+
+    await http.post(`${url}/start`).set({ ...as(employee), 'X-Operation-Id': 'no-es-uuid' }).expect(400);
+    await http.post(`${url}/start`).set({ ...as(employee), 'X-Operation-Age': '-5' }).expect(400);
   });
 
   it('no se completa con menos de 2 fotos', async () => {

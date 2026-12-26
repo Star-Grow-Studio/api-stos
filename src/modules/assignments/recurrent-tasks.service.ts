@@ -42,7 +42,7 @@ const SELECT = `
          r.title, r.description, r.estimated_minutes AS "estimatedMinutes", r.frequency,
          r.days_of_week::int[] AS "daysOfWeek", r.day_of_month::int AS "dayOfMonth", r.is_active AS "isActive",
          (${READY}) AS configured,
-         (SELECT json_build_object('id', g.id, 'code', 'A-' || lpad(g.number::text, 3, '0'))
+         (SELECT json_build_object('id', g.id, 'code', 'A-' || to_char(g.number, 'FM999999000'))
             FROM assignments g
            WHERE g.recurrent_task_id = r.id AND g.occurrence_date = ${TODAY_SQL}) AS "todayAssignment"
     FROM recurrent_tasks r
@@ -68,7 +68,7 @@ export class RecurrentTasksService {
 
   async get(user: AuthUser, id: string): Promise<RecurrentTaskView> {
     const [row] = await this.dataSource.query(`${SELECT} AND r.id = $2`, [tenantOf(user), id]);
-    if (!row) throw new NotFoundException('Tarea recurrente no encontrada');
+    if (!row) throw new NotFoundException('Tarea programada no encontrada');
     return row;
   }
 
@@ -147,7 +147,7 @@ export class RecurrentTasksService {
   async generateNow(user: AuthUser, id: string): Promise<AssignmentView> {
     const task = await this.get(user, id);
     if (!task.configured) throw new ConflictException('Completa la configuración antes de generar la asignación');
-    if (!task.isActive) throw new ConflictException('Activa la tarea recurrente antes de generar la asignación');
+    if (!task.isActive) throw new ConflictException('Activa la tarea programada antes de generar la asignación');
     const assignmentId = await this.generate(tenantOf(user), id, user.userId);
     return this.assignments.get(user, assignmentId);
   }
@@ -173,7 +173,7 @@ export class RecurrentTasksService {
         generated++;
       } catch (error) {
         // Una que falle no debe detener las demás.
-        this.logger.error(`No se generó la tarea recurrente ${id}`, error instanceof Error ? error.stack : error);
+        this.logger.error(`No se generó la tarea programada ${id}`, error instanceof Error ? error.stack : error);
       }
     }
     if (generated) this.logger.log(`${generated} asignación(es) recurrentes generadas`);
@@ -192,7 +192,7 @@ export class RecurrentTasksService {
       if (existing) return { id: existing.id as string, created: false };
 
       const [task] = await tx.query(`SELECT * FROM recurrent_tasks WHERE id = $1 AND tenant_id = $2`, [id, tenantId]);
-      if (!task) throw new NotFoundException('Tarea recurrente no encontrada');
+      if (!task) throw new NotFoundException('Tarea programada no encontrada');
       const assignmentId = await this.assignments.insert(tx, {
         tenantId,
         createdBy: task.created_by,
@@ -218,7 +218,7 @@ export class RecurrentTasksService {
 
     if (result.created) {
       const [created] = await this.dataSource.query(
-        `SELECT a.id, a.assignee_id AS "assigneeId", 'A-' || lpad(a.number::text, 3, '0') AS code, a.title,
+        `SELECT a.id, a.assignee_id AS "assigneeId", 'A-' || to_char(a.number, 'FM999999000') AS code, a.title,
                 p.name AS "projectName"
            FROM assignments a JOIN projects p ON p.id = a.project_id WHERE a.id = $1`,
         [result.id],

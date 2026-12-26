@@ -11,9 +11,10 @@ import { tenantOf } from '../../common/auth/tenant-of';
 import { AccessService } from '../access-control/access.service';
 import { AuditService } from '../audit/audit.service';
 import { FilesService } from '../files/files.service';
-import type { FileTarget, UploadedFileLike } from '../files/files.types';
+import type { FileMetadata, FileTarget, UploadedFileLike } from '../files/files.types';
 import { AssignmentEvents } from './assignment-events.service';
 import type { CompleteDto, CreateAssignmentDto, EvidenceDto, LocationDto } from './dto';
+import { NOW, RepeatedOperation, alreadyApplied, applyOnce, type FieldOperation } from './field-operation';
 import { PushService } from './push.service';
 import { TODAY_SQL } from './today';
 import { attachmentScope } from '../requests/attachments';
@@ -21,6 +22,9 @@ import { RequestLink } from '../requests/request-link.service';
 import type { RequestEvent } from '../requests/request-events.service';
 import { DEFAULT_RULES, loadRules, type OperationRules } from '../settings/operation-rules';
 import { assertOnSite } from './on-site';
+
+/** A partir de esta antigüedad se anota en la auditoría que se hizo sin conexión. */
+const OFFLINE_AFTER_MS = 60_000;
 
 export const EVIDENCE_MAX_BYTES = 10 * 1024 * 1024;
 /** Con más imprecisión que esto no se puede saber si está en el proyecto. */
@@ -92,7 +96,7 @@ export interface NewAssignment {
 }
 
 const SELECT = `
-  SELECT a.id, 'A-' || lpad(a.number::text, 3, '0') AS code, a.title, a.description, a.priority, a.status,
+  SELECT a.id, 'A-' || to_char(a.number, 'FM999999000') AS code, a.title, a.description, a.priority, a.status,
          a.status IN ('pending', 'in_progress') AND a.due_date < ${TODAY_SQL} AS overdue,
          EXISTS (SELECT 1 FROM assignment_non_compliances n
                   WHERE n.assignment_id = a.id AND n.resolved_at IS NULL) AS "hasNonCompliance",
@@ -264,26 +268,35 @@ export class AssignmentsService {
     });
   }
 
-  async start(user: AuthUser, id: string, ip: string | null, location: LocationDto = {}) {
+  async start(user: AuthUser, id: string, ip: string | null, location: LocationDto = {}, operation = NOW) {
+    if (await alreadyApplied(this.dataSource, user.userId, id, operation)) return this.get(user, id);
     const rules = await this.rules(user);
     if (rules.requireLocationToStart) assertOnSite(await this.own(user, id), location, rules);
-    return this.execute(user, id, ip, 'assignment.started', 'pending', async (tx) => {
-      await tx.query(`UPDATE assignments SET status = 'in_progress', started_at = now() WHERE id = $1`, [id]);
+    return this.execute(user, id, ip, 'assignment.started', 'pending', operation, async (tx, at) => {
+      await tx.query(`UPDATE assignments SET status = 'in_progress', started_at = $2 WHERE id = $1`, [id, at]);
     });
   }
 
-  toggleTask(user: AuthUser, id: string, taskId: string, completed: boolean, ip: string | null) {
-    return this.execute(user, id, ip, 'assignment.progressed', 'in_progress', async (tx) => {
+  toggleTask(
+    user: AuthUser,
+    id: string,
+    taskId: string,
+    completed: boolean,
+    ip: string | null,
+    operation = NOW,
+  ) {
+    return this.execute(user, id, ip, 'assignment.progressed', 'in_progress', operation, async (tx, at) => {
       const [, count] = await tx.query(
-        `UPDATE assignment_tasks SET completed_at = CASE WHEN $3::boolean THEN now() END
+        `UPDATE assignment_tasks SET completed_at = CASE WHEN $3::boolean THEN $4::timestamptz END
           WHERE id = $1 AND assignment_id = $2`,
-        [taskId, id, completed],
+        [taskId, id, completed, at],
       );
       if (!count) throw new NotFoundException('Tarea no encontrada');
     });
   }
 
-  async complete(user: AuthUser, id: string, ip: string | null, dto: CompleteDto) {
+  async complete(user: AuthUser, id: string, ip: string | null, dto: CompleteDto, operation = NOW) {
+    if (await alreadyApplied(this.dataSource, user.userId, id, operation)) return this.get(user, id);
     const comment = dto.comment?.trim();
     if (!comment) throw new BadRequestException('Agrega una observación para finalizar');
     const location: LocationDto = {
@@ -298,7 +311,9 @@ export class AssignmentsService {
     const rules = await this.rules(user);
     if (rules.requireLocationToComplete) assertOnSite(current, location, rules);
     let resolved: RequestEvent | null = null;
-    const assignment = await this.execute(user, id, ip, 'assignment.completed', 'in_progress', async (tx) => {
+    let applied = false;
+    const assignment = await this.execute(user, id, ip, 'assignment.completed', 'in_progress', operation, async (tx, at) => {
+      applied = true;
       const [{ pending }] = await tx.query(
         `SELECT count(*)::int AS pending FROM assignment_tasks WHERE assignment_id = $1 AND completed_at IS NULL`,
         [id],
@@ -311,12 +326,12 @@ export class AssignmentsService {
       if (photos < rules.minEvidences) {
         throw new ConflictException(`Sube al menos ${rules.minEvidences} fotos antes de completar`);
       }
-      await tx.query(`UPDATE assignments SET status = 'completed', completed_at = now() WHERE id = $1`, [id]);
+      await tx.query(`UPDATE assignments SET status = 'completed', completed_at = $2 WHERE id = $1`, [id, at]);
       // La constancia del cierre queda en Novedades y observaciones.
       await tx.query(
-        `INSERT INTO assignment_feedback (assignment_id, parent_id, author_id, category, comment)
-         VALUES ($1, NULL, $2, 'finalizacion', $3)`,
-        [id, user.userId, comment],
+        `INSERT INTO assignment_feedback (id, assignment_id, parent_id, author_id, category, comment, created_at)
+         VALUES (coalesce($4::uuid, gen_random_uuid()), $1, NULL, $2, 'finalizacion', $3, $5)`,
+        [id, user.userId, comment, operation.id, at],
       );
       // Completar subsana los incumplimientos pendientes; quedan en el historial.
       await tx.query(
@@ -340,6 +355,8 @@ export class AssignmentsService {
       }
       if (rules.autoResolveRequest) resolved = await this.requestLink.resolve(tx, id, user.userId);
     });
+    // Repetida en paralelo: quien la aplicó ya avisó.
+    if (!applied) return assignment;
     this.requestLink.publish(resolved);
     await this.announceCompleted(user, assignment.id);
     return assignment;
@@ -385,25 +402,45 @@ export class AssignmentsService {
     file: UploadedFileLike | undefined,
     dto: EvidenceDto,
     ip: string | null,
+    operation: FieldOperation = NOW,
   ) {
+    if (await alreadyApplied(this.dataSource, user.userId, id, operation)) return this.evidenceOf(user, id, operation);
     const assignment = await this.own(user, id);
     if (assignment.status !== 'in_progress') throw new ConflictException('Toma la asignación antes de subir fotos');
     const rules = await this.rules(user);
     const distance = assertOnSite(assignment, dto, rules);
-    const [view] = await this.files.upload(
-      this.evidenceScope(user, id, rules.maxEvidences),
-      file ? [file] : [],
-      {
-        latitude: String(dto.latitude),
-        longitude: String(dto.longitude),
-        accuracy: String(Math.round(dto.accuracy)),
-        distanceMeters: String(distance),
-      },
-      user,
-      ip,
-    );
-    this.publish(user, assignment, 'updated');
-    return view;
+    const metadata: FileMetadata = {
+      latitude: String(dto.latitude),
+      longitude: String(dto.longitude),
+      accuracy: String(Math.round(dto.accuracy)),
+      distanceMeters: String(distance),
+    };
+    try {
+      const [view] = await this.files.upload(
+        this.evidenceScope(user, id, rules.maxEvidences),
+        file ? [file] : [],
+        metadata,
+        user,
+        ip,
+        async (tx) => {
+          const at = await applyOnce(tx, user.userId, id, 'evidence.uploaded', operation, true);
+          // `created_at` sigue siendo cuándo llegó: de él depende qué fotos faltan por revisar.
+          metadata.capturedAt = at.toISOString();
+          if (operation.id) metadata.operationId = operation.id;
+        },
+      );
+      this.publish(user, assignment, 'updated');
+      return view;
+    } catch (error) {
+      if (error instanceof RepeatedOperation) return this.evidenceOf(user, id, operation);
+      throw error;
+    }
+  }
+
+  /** La foto que dejó una operación ya aplicada. */
+  private async evidenceOf(user: AuthUser, id: string, operation: FieldOperation) {
+    const photos = await this.evidences(user, id);
+    return photos.find((photo) => photo.metadata.operationId === operation.id) ?? null;
   }
 
   evidenceScope(user: AuthUser, id: string, maxFiles: number = DEFAULT_RULES.maxEvidences) {
@@ -426,22 +463,27 @@ export class AssignmentsService {
     ip: string | null,
     action: string,
     requiredStatus: 'pending' | 'in_progress',
-    work: (tx: EntityManager) => Promise<void>,
+    operation: FieldOperation,
+    work: (tx: EntityManager, at: Date) => Promise<void>,
   ): Promise<AssignmentView> {
     await this.own(user, id);
-    await this.dataSource.transaction(async (tx) => {
+    const repeated = await this.dataSource.transaction(async (tx) => {
       const [row] = await tx.query(`SELECT status FROM assignments WHERE id = $1 FOR UPDATE`, [id]);
+      // Con la fila bloqueada, una repetición en paralelo ya se ve.
+      if (await alreadyApplied(tx, user.userId, id, operation)) return true;
       if (row.status !== requiredStatus) {
         throw new ConflictException(
           requiredStatus === 'pending' ? 'La asignación ya fue tomada o cerrada' : 'La asignación no está en curso',
         );
       }
-      await work(tx);
+      const at = await applyOnce(tx, user.userId, id, action, operation, requiredStatus === 'in_progress');
+      await work(tx, at);
       await tx.query(`UPDATE assignments SET updated_at = now() WHERE id = $1`, [id]);
-      await this.log(tx, action, user, id, ip);
+      await this.log(tx, action, user, id, ip, operation.ageMs > OFFLINE_AFTER_MS ? { performedAt: at } : undefined);
+      return false;
     });
     const updated = await this.get(user, id);
-    this.publish(user, updated, 'updated');
+    if (!repeated) this.publish(user, updated, 'updated');
     return updated;
   }
 

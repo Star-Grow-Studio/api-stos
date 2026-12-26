@@ -13,6 +13,7 @@ import { RecurrentTasksService } from './recurrent-tasks.service';
 import { EvidenceController } from './evidence.controller';
 import { EvidenceService } from './evidence.service';
 import { NonComplianceService } from './non-compliance.service';
+import { OfflinePackService } from './offline-pack.service';
 import { PushService } from './push.service';
 import { WeeklyDigest } from './weekly-digest.service';
 import { RequestLinkModule } from '../requests/request-link.module';
@@ -21,6 +22,6 @@ import { RequestLinkModule } from '../requests/request-link.module';
   imports: [RequestLinkModule, AccessControlModule, AuditModule, FilesModule, MailModule],
   exports: [AssignmentsService, AssignmentEvents, PushService],
   controllers: [AssignmentsController, PushController, RecurrentTasksController, EvidenceController],
-  providers: [AssignmentsService, AssignmentFeedbackService, NonComplianceService, AssignmentManagementService, RecurrentTasksService, AssignmentEvents, PushService, EvidenceService, WeeklyDigest],
+  providers: [AssignmentsService, AssignmentFeedbackService, OfflinePackService, NonComplianceService, AssignmentManagementService, RecurrentTasksService, AssignmentEvents, PushService, EvidenceService, WeeklyDigest],
 })
 export class AssignmentsModule {}

@@ -131,6 +131,9 @@ describe('Panel (e2e)', () => {
       pendingAssignments: 1, runningAssignments: 1, completedAssignments: 1, overdueAssignments: 1,
     });
     expect(all.analytics.recentAssignments).toHaveLength(3);
+    expect(all.analytics.recentAssignments).toContainEqual(
+      expect.objectContaining({ code: 'A-99001', priority: 'Media', status: 'pending', overdue: true, progress: 0 }),
+    );
 
     const own = await panel('employee', query);
     expect(own.summary).toMatchObject({ pendingAssignments: 1, runningAssignments: 0, completedAssignments: 1 });

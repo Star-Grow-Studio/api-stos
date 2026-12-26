@@ -20,7 +20,7 @@ interface EvidenceRow {
 }
 
 const SELECT = `
-  SELECT a.id, 'A-' || lpad(a.number::text, 3, '0') AS code, a.title, a.description, a.status AS "assignmentStatus",
+  SELECT a.id, 'A-' || to_char(a.number, 'FM999999000') AS code, a.title, a.description, a.status AS "assignmentStatus",
          a.project_id AS "projectId", p.name AS "projectName", p.code AS "projectCode",
          coalesce(pa.name, ar.name) AS "areaName", CASE WHEN pa.id IS NOT NULL THEN ar.name END AS "subareaName",
          a.assignee_id AS "authorId", trim(concat(u.first_name, ' ', u.last_name)) AS "authorName",
@@ -121,7 +121,8 @@ export class EvidenceService {
       ...row,
       status: reviewed ? reviewStatus : 'pending',
       reviewedAt,
-      capturedAt: row.lastUploadAt,
+      // Una foto tomada sin conexión llega después.
+      capturedAt: last?.metadata.capturedAt ?? row.lastUploadAt,
       latitude: last?.metadata.latitude ? Number(last.metadata.latitude) : null,
       longitude: last?.metadata.longitude ? Number(last.metadata.longitude) : null,
       mimeType: last?.mimeType ?? 'image/jpeg',
