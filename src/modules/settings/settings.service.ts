@@ -4,7 +4,7 @@ import { DataSource } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
 import { tenantOf } from '../../common/auth/tenant-of';
 import { AuditService } from '../audit/audit.service';
-import type { OperationRulesDto, ReportOptionsDto, UpdateOrganizationDto } from './dto';
+import type { AppearanceDto, OperationRulesDto, ReportOptionsDto, ThemeMode, UpdateOrganizationDto } from './dto';
 import { loadRules, type OperationRules } from './operation-rules';
 import {
   FREQUENCIES,
@@ -82,6 +82,29 @@ export class SettingsService {
       await this.audit.log(this.entry('organization.updated', user, ip), tx);
     });
     return this.organization(tenantId);
+  }
+
+  async appearance(tenantId: string): Promise<{ primaryColor: string | null; themeMode: ThemeMode }> {
+    const [row] = await this.dataSource.query(
+      `SELECT primary_color AS "primaryColor", COALESCE(theme_mode, 'system') AS "themeMode"
+         FROM tenant_settings WHERE tenant_id = $1`,
+      [tenantId],
+    );
+    return { primaryColor: row?.primaryColor ?? null, themeMode: row?.themeMode ?? 'system' };
+  }
+
+  async updateAppearance(user: AuthUser, dto: AppearanceDto, ip: string | null) {
+    const tenantId = tenantOf(user);
+    const color = dto.primaryColor?.toUpperCase() ?? null;
+    await this.dataSource.transaction(async (tx) => {
+      await tx.query(
+        `INSERT INTO tenant_settings (tenant_id, primary_color, theme_mode) VALUES ($1, $2, $3)
+         ON CONFLICT (tenant_id) DO UPDATE SET primary_color = excluded.primary_color, theme_mode = excluded.theme_mode`,
+        [tenantId, color, dto.themeMode],
+      );
+      await this.audit.log(this.entry('appearance.updated', user, ip), tx);
+    });
+    return this.appearance(tenantId);
   }
 
   rules(tenantId: string): Promise<OperationRules> {

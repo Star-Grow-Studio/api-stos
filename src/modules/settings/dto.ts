@@ -1,5 +1,7 @@
 import { Transform } from 'class-transformer';
-import { ArrayMaxSize, IsArray, IsBoolean, IsObject, IsEmail, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsObject, IsEmail, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateIf } from 'class-validator';
+
+import { HEX_COLOR_REGEX } from '../tenants/constants';
 
 const trim = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
 
@@ -44,4 +46,15 @@ export class ReportOptionsDto {
 
 export class RolePermissionsDto {
   @IsArray() @ArrayMaxSize(200) @IsString({ each: true }) permissions!: string[];
+}
+
+export const THEME_MODES = ['light', 'dark', 'system'] as const;
+export type ThemeMode = (typeof THEME_MODES)[number];
+
+/** Apariencia de la empresa: color principal y tema por defecto. */
+export class AppearanceDto {
+  /** `null` vuelve al color de la plataforma. */
+  @ValidateIf((_, v) => v !== null) @Matches(HEX_COLOR_REGEX, { message: 'El color debe tener el formato #RRGGBB' })
+  primaryColor!: string | null;
+  @IsIn(THEME_MODES) themeMode!: ThemeMode;
 }

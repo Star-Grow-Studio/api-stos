@@ -5,7 +5,7 @@ import { CurrentUser } from '../../common/auth/decorators';
 import { tenantOf } from '../../common/auth/tenant-of';
 import { ClientIp } from '../../common/http/client-ip.decorator';
 import { RequirePermissions } from '../access-control/decorators';
-import { OperationRulesDto, ReportOptionsDto, RolePermissionsDto, UpdateOrganizationDto } from './dto';
+import { AppearanceDto, OperationRulesDto, ReportOptionsDto, RolePermissionsDto, UpdateOrganizationDto } from './dto';
 import { PermissionsService } from './permissions.service';
 import { SettingsService } from './settings.service';
 
@@ -49,6 +49,19 @@ export class SettingsController {
   @RequirePermissions('settings:update')
   updateOrganization(@Body() dto: UpdateOrganizationDto, @CurrentUser() user: AuthUser, @ClientIp() ip: string | null) {
     return this.settings.updateOrganization(user, dto, ip);
+  }
+
+  /** Color principal y tema por defecto de la empresa (los aplica `GET /tenants/:slug/config`). */
+  @Get('appearance')
+  @RequirePermissions('settings:read')
+  appearance(@CurrentUser() user: AuthUser) {
+    return this.settings.appearance(tenantOf(user));
+  }
+
+  @Put('appearance')
+  @RequirePermissions('settings:update')
+  updateAppearance(@Body() dto: AppearanceDto, @CurrentUser() user: AuthUser, @ClientIp() ip: string | null) {
+    return this.settings.updateAppearance(user, dto, ip);
   }
 
   @Get('operations')
