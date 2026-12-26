@@ -1,13 +1,16 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import { filter, mergeMap } from 'rxjs';
 import { DataSource } from 'typeorm';
 import { FilesService } from '../files/files.service';
 import type { UploadedFileLike } from '../files/files.types';
 import { detectImageMime } from '../files/image-sniffer';
+import { AssignmentEvents } from '../assignments/assignment-events.service';
 import { PushService } from '../assignments/push.service';
 import { MailService } from '../mail/mail.service';
-import { attachmentScope } from './attachments';
-import type { CreateRequestDto } from './dto';
+import { attachmentScope, observationScope } from './attachments';
+import type { CreateRequestDto, ObservationDto } from './dto';
+import { observationPhotos } from './observations';
 import { PortalsService } from './portals.service';
 import { RequestEvents } from './request-events.service';
 
@@ -15,6 +18,9 @@ const CODE_TTL_MINUTES = 10;
 const MAX_ATTEMPTS = 5;
 /** Sin 0/O ni 1/I para poder dictarlo. */
 const ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+
+/** Estados en los que la conversación con el solicitante ya terminó. */
+const FINISHED = ['CLOSED', 'REJECTED'];
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 
@@ -30,6 +36,7 @@ export class PublicRequestsService {
     private readonly mail: MailService,
     private readonly events: RequestEvents,
     private readonly push: PushService,
+    private readonly assignmentEvents: AssignmentEvents,
   ) {}
 
   async portal(slug: string) {
@@ -77,23 +84,86 @@ export class PublicRequestsService {
     }
     // Con los adjuntos ya guardados.
     this.events.publish({ tenantId: portal.tenantId, requestId: id, userIds: [], isPublic: true });
-    void this.announce(portal.tenantId, id, portal.projectName, dto.description);
+    void this.announce(portal.tenantId, id, `Nueva novedad en ${portal.projectName}`, dto.description);
     return { radicado: code, trackingToken: token };
   }
 
-  /** Avisa a quienes gestionan novedades. */
-  private async announce(tenantId: string, id: string, projectName: string, description: string) {
+  /** Observación del solicitante sobre su solicitud, con fotos si hacen falta. */
+  async observe(token: string, dto: ObservationDto, files: readonly UploadedFileLike[], ip: string | null) {
+    const [request] = await this.dataSource.query(
+      `SELECT r.id, r.code, r.status, r.tenant_id AS "tenantId", r.assignee_id AS "assigneeId",
+              r.assignment_id AS "assignmentId", a.assignee_id AS "workerId"
+         FROM requests r
+         JOIN projects p ON p.id = r.project_id AND p.archived_at IS NULL
+         LEFT JOIN assignments a ON a.id = r.assignment_id
+        WHERE r.tracking_token = $1`,
+      [token],
+    );
+    if (!request) throw new NotFoundException('No encontramos una solicitud con ese enlace');
+    if (FINISHED.includes(request.status)) {
+      throw new ConflictException('La solicitud ya está cerrada y no admite más observaciones');
+    }
+    const content = dto.content ?? '';
+    if (!content && !files.length) throw new BadRequestException('Escribe una observación o adjunta una foto');
+    if (files.some((file) => !detectImageMime(file.buffer))) {
+      throw new BadRequestException('Los adjuntos deben ser imágenes');
+    }
+
+    const [activity] = await this.dataSource.query(
+      `INSERT INTO request_activities (request_id, type, content) VALUES ($1, 'client_observation', $2) RETURNING id`,
+      [request.id, content],
+    );
+    if (files.length) {
+      try {
+        const scope = observationScope(request.tenantId, request.id);
+        await this.files.upload(scope, files, { activityId: activity.id }, { userId: null }, ip);
+      } catch (error) {
+        await this.dataSource.query(`DELETE FROM request_activities WHERE id = $1`, [activity.id]);
+        throw error;
+      }
+    }
+    await this.dataSource.query(`UPDATE requests SET updated_at = now() WHERE id = $1`, [request.id]);
+
+    this.events.publish({
+      tenantId: request.tenantId,
+      requestId: request.id,
+      userIds: [request.assigneeId],
+      isPublic: true,
+    });
+    if (request.assignmentId) {
+      // Quien ejecuta el trabajo la ve en su asignación.
+      this.assignmentEvents.publish({
+        tenantId: request.tenantId,
+        assigneeId: request.workerId,
+        assignmentId: request.assignmentId,
+        type: 'updated',
+      });
+    }
+    const body = content || `${files.length} foto(s) nuevas`;
+    const people = [request.assigneeId, request.workerId];
+    void this.announce(request.tenantId, request.id, `Observación del cliente en ${request.code}`, body, people);
+    return { id: activity.id };
+  }
+
+  /** Avisa a quienes gestionan novedades y a los responsables indicados. */
+  private async announce(
+    tenantId: string,
+    id: string,
+    title: string,
+    body: string,
+    responsible: readonly (string | null)[] = [],
+  ) {
     try {
       const rows: { id: string }[] = await this.dataSource.query(
-        `SELECT tu.user_id AS id FROM tenant_users tu
-           JOIN roles r ON r.id = tu.role_id AND r.code IN ('tenant_admin', 'team_lead')
-          WHERE tu.tenant_id = $1 AND tu.status = 'active'`,
-        [tenantId],
+        `SELECT tu.user_id AS id FROM tenant_users tu JOIN roles r ON r.id = tu.role_id
+          WHERE tu.tenant_id = $1 AND tu.status = 'active'
+            AND (r.code IN ('tenant_admin', 'team_lead') OR tu.user_id = ANY($2::uuid[]))`,
+        [tenantId, responsible.filter(Boolean)],
       );
       const message = {
         category: 'requests' as const,
-        title: `Nueva novedad en ${projectName}`,
-        body: description.slice(0, 120),
+        title,
+        body: body.slice(0, 120),
         url: `/app/requests/${id}`,
       };
       await Promise.all(rows.map((row) => this.push.send(row.id, tenantId, message)));
@@ -156,11 +226,29 @@ export class PublicRequestsService {
 
   async watch(query: string) {
     const [request] = await this.dataSource.query(
-      `SELECT id FROM requests WHERE tracking_token = $1 OR code = upper($1)`,
+      `SELECT id, tenant_id AS "tenantId" FROM requests WHERE tracking_token = $1 OR code = upper($1)`,
       [query],
     );
     if (!request) throw new NotFoundException('No encontramos una solicitud con ese código');
-    return this.events.watchPublic(request.id);
+    // El vínculo se comprueba en cada aviso: la asignación puede crearse con la página ya abierta.
+    const progress = this.assignmentEvents.watch(request.tenantId, null).pipe(
+      mergeMap((event) => this.isWorkOf(request.id, event.assignmentId)),
+      filter(Boolean),
+    );
+    return this.events.watchPublic(request.id, progress);
+  }
+
+  private async isWorkOf(requestId: string, assignmentId: string): Promise<boolean> {
+    try {
+      const rows: unknown[] = await this.dataSource.query(
+        `SELECT 1 FROM requests WHERE id = $1 AND assignment_id = $2`,
+        [requestId, assignmentId],
+      );
+      return rows.length > 0;
+    } catch {
+      // Un fallo puntual no debe cortar el stream de quien está mirando.
+      return false;
+    }
   }
 
   async track(query: string) {
@@ -168,35 +256,58 @@ export class PublicRequestsService {
       `SELECT r.id, r.tenant_id AS "tenantId", r.code AS radicado, p.name AS "projectName",
               r.requester_name AS "requesterName", r.space_location AS "spaceLocation", r.category, r.description,
               r.status, r.created_at AS "createdAt", r.resolved_at AS "resolvedAt",
-              r.resolution_description AS "resolutionDescription"
-         FROM requests r JOIN projects p ON p.id = r.project_id AND p.archived_at IS NULL
+              r.resolution_description AS "resolutionDescription", t.slug AS "tenantSlug",
+              r.assignment_id AS "assignmentId", r.tracking_token = $1 AS "hasPrivateLink"
+         FROM requests r
+         JOIN projects p ON p.id = r.project_id AND p.archived_at IS NULL
+         JOIN tenants t ON t.id = r.tenant_id
         WHERE r.tracking_token = $1 OR r.code = upper($1)`,
       [query],
     );
     if (!request) throw new NotFoundException('No encontramos una solicitud con ese código');
-    const { id, tenantId, ...data } = request;
+    const { id, tenantId, tenantSlug, assignmentId, hasPrivateLink, ...data } = request;
 
     // Solo respuestas públicas y cambios de estado; los comentarios internos del cambio no salen.
     const activities = await this.dataSource.query(
       `SELECT a.id, a.type, a.created_at AS "createdAt", a.metadata->>'newStatus' AS "newStatus",
-              CASE WHEN a.type = 'public_response' OR a.metadata->>'newStatus' IN ('RECEIVED', 'RESOLVED', 'REJECTED')
+              CASE WHEN a.type IN ('public_response', 'client_observation') OR a.metadata->>'newStatus' IN ('RECEIVED', 'RESOLVED', 'REJECTED')
                    THEN a.content ELSE 'El estado de la solicitud fue actualizado.' END AS content,
               CASE WHEN a.type = 'public_response' THEN trim(concat(u.first_name, ' ', u.last_name))
+                   WHEN a.type = 'client_observation' THEN $2
                    ELSE 'Equipo de Operaciones' END AS "authorName"
          FROM request_activities a LEFT JOIN users u ON u.id = a.author_id
-        WHERE a.request_id = $1 AND a.type IN ('public_response', 'status_change')
+        WHERE a.request_id = $1 AND a.type IN ('public_response', 'client_observation', 'status_change')
         ORDER BY a.created_at DESC`,
-      [id],
+      [id, data.requesterName],
     );
     const attachments = await this.files.list(attachmentScope(tenantId, id));
+    const photos = await observationPhotos(this.files, tenantId, id);
     return {
+      tenantSlug,
+      canObserve: hasPrivateLink && !FINISHED.includes(data.status),
+      progress: assignmentId ? await this.progress(assignmentId) : null,
       request: {
         ...data,
         attachments: attachments.map((f) => ({
           id: f.id, name: f.fileName, mimeType: f.mimeType, sizeBytes: f.sizeBytes, url: f.url,
         })),
       },
-      publicActivities: activities,
+      publicActivities: activities.map((a: { id: string }) => ({ ...a, attachments: photos.get(a.id) ?? [] })),
     };
+  }
+
+  /** Avance del trabajo en cifras: los nombres de las tareas y de quien las hace son internos. */
+  private async progress(assignmentId: string) {
+    const [work] = await this.dataSource.query(
+      `SELECT a.status, a.started_at AS "startedAt", a.updated_at AS "updatedAt",
+              count(t.id)::int AS "totalTasks", count(t.completed_at)::int AS "completedTasks"
+         FROM assignments a LEFT JOIN assignment_tasks t ON t.assignment_id = a.id
+        WHERE a.id = $1 AND a.status <> 'cancelled' GROUP BY a.id`,
+      [assignmentId],
+    );
+    if (!work) return null;
+    const partial = work.totalTasks ? Math.round((work.completedTasks / work.totalTasks) * 100) : 0;
+    // Con las tareas hechas aún falta el cierre: el 100 % se reserva para el trabajo terminado.
+    return { ...work, percent: work.status === 'completed' ? 100 : Math.min(partial, 95) };
   }
 }

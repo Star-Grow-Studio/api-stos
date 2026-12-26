@@ -157,6 +157,31 @@ describe('Solicitudes (e2e)', () => {
         .field('latitude', '10.99').field('longitude', '-74.8').field('accuracy', '5')
         .attach('file', PNG, 'e.png').expect(201);
     }
+    // El solicitante ve el avance en cifras, sin nombres de tareas ni de quien las hace.
+    const link = `/api/public/tracking/${created.trackingToken}`;
+    const live = (await http.get(link).expect(200)).body;
+    expect(live).toMatchObject({ tenantSlug: 'demo', canObserve: true });
+    expect(live.progress).toMatchObject({ status: 'in_progress', percent: 95, totalTasks: tasks.length });
+
+    // Observa con el enlace privado; con el radicado solo puede consultar.
+    const byCode = `/api/public/tracking/${created.radicado}`;
+    expect((await http.get(byCode).expect(200)).body.canObserve).toBe(false);
+    await http.post(`${byCode}/observations`).field('content', 'Hola').expect(404);
+    await http.post(`${link}/observations`).field('content', '  ').expect(400);
+    await http.post(`${link}/observations`).field('content', 'x').attach('files', Buffer.from('no'), 'x.png').expect(400);
+    const seen = [await inbox.updates(), await others.updates(), await visitor.updates()];
+    await http.post(`${link}/observations`).field('content', 'Sigue goteando').attach('files', PNG, 'goteo.png').expect(201);
+    expect([await inbox.updates(), await others.updates(), await visitor.updates()]).toEqual(seen.map((n) => n + 1));
+    // La ven el administrador y el colaborador, en la novedad y en la asignación.
+    for (const token of [admin, employee]) {
+      const { activities } = (await http.get(one).set(as(token)).expect(200)).body;
+      expect(activities[0]).toMatchObject({ type: 'client_observation', content: 'Sigue goteando', authorName: 'Mariana' });
+      expect(activities[0].attachments).toHaveLength(1);
+      const [observation] = (await http.get(`${assignment}/request-observations`).set(as(token)).expect(200)).body;
+      expect(observation).toMatchObject({ content: 'Sigue goteando', authorName: 'Mariana' });
+      expect(observation.photos).toHaveLength(1);
+    }
+
     const before = await visitor.updates();
     await http.post(`${assignment}/complete`).set(as(employee)).send({ comment: 'Novedad resuelta al completar' }).expect(200);
     expect(await visitor.updates()).toBe(before + 1);

@@ -37,6 +37,11 @@ export class CreateRequestDto {
   @Transform(trim) @IsString() @MinLength(5) @MaxLength(2000) description!: string;
 }
 
+/** Observación del solicitante; el texto puede faltar si envía fotos. */
+export class ObservationDto {
+  @Transform(trim) @IsOptional() @IsString() @MaxLength(2000) content?: string;
+}
+
 export class RequestCodeDto {
   @Transform(email) @IsEmail() @MaxLength(254) email!: string;
 }

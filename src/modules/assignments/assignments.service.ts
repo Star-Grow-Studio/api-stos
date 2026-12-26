@@ -17,6 +17,7 @@ import type { CompleteDto, CreateAssignmentDto, EvidenceDto, LocationDto } from 
 import { PushService } from './push.service';
 import { TODAY_SQL } from './today';
 import { attachmentScope } from '../requests/attachments';
+import { observationPhotos } from '../requests/observations';
 import { RequestLink } from '../requests/request-link.service';
 import type { RequestEvent } from '../requests/request-events.service';
 import { DEFAULT_RULES, loadRules, type OperationRules } from '../settings/operation-rules';
@@ -372,6 +373,22 @@ export class AssignmentsService {
       [id, tenantId],
     );
     return request ? this.files.list(attachmentScope(tenantId, request.id)) : [];
+  }
+
+  /** Observaciones del solicitante, si la asignación nació de una novedad. */
+  async requestObservations(user: AuthUser, id: string) {
+    await this.get(user, id);
+    const tenantId = tenantOf(user);
+    const rows: { id: string; requestId: string }[] = await this.dataSource.query(
+      `SELECT o.id, o.request_id AS "requestId", o.content, o.created_at AS "createdAt",
+              r.requester_name AS "authorName"
+         FROM requests r JOIN request_activities o ON o.request_id = r.id AND o.type = 'client_observation'
+        WHERE r.assignment_id = $1 AND r.tenant_id = $2 ORDER BY o.created_at DESC`,
+      [id, tenantId],
+    );
+    if (!rows[0]) return [];
+    const photos = await observationPhotos(this.files, tenantId, rows[0].requestId);
+    return rows.map(({ requestId: _request, ...row }) => ({ ...row, photos: photos.get(row.id) ?? [] }));
   }
 
   async evidences(user: AuthUser, id: string) {

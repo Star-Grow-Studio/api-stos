@@ -1,5 +1,5 @@
 import { Injectable, MessageEvent, OnModuleDestroy } from '@nestjs/common';
-import { Observable, Subject, filter, interval, map, merge, startWith, takeUntil, timer } from 'rxjs';
+import { EMPTY, Observable, Subject, auditTime, filter, interval, map, merge, startWith, takeUntil, timer } from 'rxjs';
 
 export interface RequestEvent {
   tenantId: string;
@@ -25,19 +25,24 @@ export class RequestEvents implements OnModuleDestroy {
 
   /** `userId` limita a sus solicitudes; `null` = todas las del tenant. */
   watch(tenantId: string, userId: string | null): Observable<MessageEvent> {
-    return this.stream(
-      (e) => e.tenantId === tenantId && (userId === null || e.userIds.includes(userId)),
-      (e) => ({ type: 'updated', requestId: e.requestId }),
+    return this.live(
+      this.events.pipe(
+        filter((e) => e.tenantId === tenantId && (userId === null || e.userIds.includes(userId))),
+        map((e) => ({ type: 'updated', requestId: e.requestId })),
+      ),
     );
   }
 
-  /** Para el solicitante: solo avisa que hay algo nuevo, sin datos. */
-  watchPublic(requestId: string): Observable<MessageEvent> {
+  /**
+   * Para el solicitante: solo avisa que hay algo nuevo, sin datos. `progress` suma los avances
+   * del trabajo que atiende la solicitud.
+   */
+  watchPublic(requestId: string, progress: Observable<unknown> = EMPTY): Observable<MessageEvent> {
+    const own = this.events.pipe(filter((e) => e.requestId === requestId && e.isPublic));
+    // Una misma acción puede avisar por ambos lados: se junta en un solo aviso.
+    const changes = merge(own, progress).pipe(auditTime(100), map(() => ({ type: 'updated' })));
     // La conexión anónima caduca; el navegador vuelve a abrirla si sigue en la página.
-    return this.stream(
-      (e) => e.requestId === requestId && e.isPublic,
-      () => ({ type: 'updated' }),
-    ).pipe(takeUntil(timer(30 * 60_000)));
+    return this.live(changes).pipe(takeUntil(timer(30 * 60_000)));
   }
 
   onModuleDestroy(): void {
@@ -45,11 +50,8 @@ export class RequestEvents implements OnModuleDestroy {
     this.events.complete();
   }
 
-  private stream(matches: (e: RequestEvent) => boolean, data: (e: RequestEvent) => object) {
-    const changes = this.events.pipe(
-      filter(matches),
-      map((e): MessageEvent => ({ data: data(e) })),
-    );
+  private live(updates: Observable<object>): Observable<MessageEvent> {
+    const changes = updates.pipe(map((data): MessageEvent => ({ data })));
     const heartbeat = interval(25_000).pipe(
       startWith(0),
       map((): MessageEvent => ({ data: { type: 'ping' } })),

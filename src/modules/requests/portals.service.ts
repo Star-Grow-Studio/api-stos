@@ -11,6 +11,8 @@ export interface Portal {
   projectName: string;
   projectCode: string;
   tenantId: string;
+  /** Identifica la marca que viste el portal (`GET /tenants/:slug/config`). */
+  tenantSlug: string;
   slug: string;
   isEnabled: boolean;
   isReceptionEnabled: boolean;
@@ -20,7 +22,7 @@ export interface Portal {
 
 const SELECT = `
   SELECT o.project_id AS "projectId", p.name AS "projectName", p.code AS "projectCode", o.tenant_id AS "tenantId",
-         o.slug, o.is_enabled AS "isEnabled", o.is_reception_enabled AS "isReceptionEnabled", o.categories,
+         t.slug AS "tenantSlug", o.slug, o.is_enabled AS "isEnabled", o.is_reception_enabled AS "isReceptionEnabled", o.categories,
          o.updated_at AS "updatedAt"
     FROM request_portals o
     JOIN projects p ON p.id = o.project_id AND p.archived_at IS NULL

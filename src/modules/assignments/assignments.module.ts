@@ -19,7 +19,7 @@ import { RequestLinkModule } from '../requests/request-link.module';
 
 @Module({
   imports: [RequestLinkModule, AccessControlModule, AuditModule, FilesModule, MailModule],
-  exports: [AssignmentsService, PushService],
+  exports: [AssignmentsService, AssignmentEvents, PushService],
   controllers: [AssignmentsController, PushController, RecurrentTasksController, EvidenceController],
   providers: [AssignmentsService, AssignmentFeedbackService, NonComplianceService, AssignmentManagementService, RecurrentTasksService, AssignmentEvents, PushService, EvidenceService, WeeklyDigest],
 })

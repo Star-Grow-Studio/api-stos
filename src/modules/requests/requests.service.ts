@@ -8,6 +8,7 @@ import { AuditService } from '../audit/audit.service';
 import { FilesService } from '../files/files.service';
 import { attachmentScope } from './attachments';
 import type { ActivityDto, ChangeStatusDto, ConvertDto } from './dto';
+import { observationPhotos } from './observations';
 import { RequestEvents } from './request-events.service';
 
 const PRIORITY: Record<string, string> = { low: 'Baja', medium: 'Media', high: 'Alta', urgent: 'Alta' };
@@ -57,16 +58,19 @@ export class RequestsService {
     const activities = await this.dataSource.query(
       `SELECT a.id, a.request_id AS "requestId", a.type, a.author_id AS "authorId", a.content, a.metadata,
               a.created_at AS "createdAt",
-              coalesce(nullif(trim(concat(u.first_name, ' ', u.last_name)), ''), 'Portal público') AS "authorName"
+              CASE WHEN a.type = 'client_observation' THEN $3
+                   ELSE coalesce(nullif(trim(concat(u.first_name, ' ', u.last_name)), ''), 'Portal público')
+              END AS "authorName"
          FROM request_activities a LEFT JOIN users u ON u.id = a.author_id
         WHERE a.request_id = $1 AND ($2::boolean OR a.type <> 'internal_note')
         ORDER BY a.created_at DESC`,
-      [id, (await this.ownOnly(user)) === null],
+      [id, (await this.ownOnly(user)) === null, request.requesterName],
     );
+    const photos = await observationPhotos(this.files, tenantOf(user), id);
     const attachments = await this.files.list(attachmentScope(tenantOf(user), id));
     return {
       ...request,
-      activities,
+      activities: activities.map((a: { id: string }) => ({ ...a, attachments: photos.get(a.id) ?? [] })),
       attachments: attachments.map((f) => ({
         id: f.id, name: f.fileName, mimeType: f.mimeType, sizeBytes: f.sizeBytes, url: f.url,
       })),

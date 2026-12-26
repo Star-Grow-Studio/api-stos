@@ -5,7 +5,7 @@ import { Public } from '../../common/auth/decorators';
 import { ClientIp } from '../../common/http/client-ip.decorator';
 import type { UploadedFileLike } from '../files/files.types';
 import { ATTACHMENT_RULES } from './attachments';
-import { CreateRequestDto, RequestCodeDto, VerifyCodeDto } from './dto';
+import { CreateRequestDto, ObservationDto, RequestCodeDto, VerifyCodeDto } from './dto';
 import { PublicRequestsService } from './public-requests.service';
 
 /** Portal público: sin sesión, por eso cada escritura y consulta tiene límite por IP. */
@@ -53,6 +53,23 @@ export class PublicRequestsController {
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
   watch(@Param('code') code: string) {
     return this.requests.watch(code);
+  }
+
+  /** Solo con el enlace privado: el radicado se dicta y se comparte, así que no basta para escribir. */
+  @Post('tracking/:token/observations')
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @UseInterceptors(
+    FilesInterceptor('files', ATTACHMENT_RULES.maxFiles, {
+      limits: { fileSize: ATTACHMENT_RULES.maxBytes, files: ATTACHMENT_RULES.maxFiles, fields: 5 },
+    }),
+  )
+  observe(
+    @Param('token') token: string,
+    @Body() dto: ObservationDto,
+    @UploadedFiles() files: UploadedFileLike[] | undefined,
+    @ClientIp() ip: string | null,
+  ) {
+    return this.requests.observe(token, dto, files ?? [], ip);
   }
 
   @Get('tracking/:code')

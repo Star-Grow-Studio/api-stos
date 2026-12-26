@@ -257,6 +257,12 @@ export class AssignmentsController {
     return this.assignments.requestPhotos(user, id);
   }
 
+  @Get(':id/request-observations')
+  @RequirePermissions('assignments:read')
+  requestObservations(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    return this.assignments.requestObservations(user, id);
+  }
+
   @Get(':id/evidences')
   @RequirePermissions('assignments:read')
   evidences(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
