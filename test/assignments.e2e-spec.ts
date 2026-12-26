@@ -6,7 +6,7 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
-import { useDefaultRules } from './demo-rules';
+import { forgetNotifications, useDefaultRules } from './demo-rules';
 import { RecurrentTasksService } from '../src/modules/assignments/recurrent-tasks.service';
 import { NonComplianceService } from '../src/modules/assignments/non-compliance.service';
 
@@ -80,6 +80,7 @@ describe('Asignaciones (e2e)', () => {
   });
 
   afterAll(async () => {
+    await forgetNotifications(db, projectId);
     const dir = process.env.FILES_LOCAL_DIR ?? 'storage';
     const where = `entity_id IN (SELECT id FROM assignments WHERE project_id = $1)`;
     const stored = await db.query(`SELECT storage_key FROM files WHERE ${where}`, [projectId]);

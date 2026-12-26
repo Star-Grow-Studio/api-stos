@@ -270,6 +270,7 @@ export class PublicRequestsService {
     // Solo respuestas públicas y cambios de estado; los comentarios internos del cambio no salen.
     const activities = await this.dataSource.query(
       `SELECT a.id, a.type, a.created_at AS "createdAt", a.metadata->>'newStatus' AS "newStatus",
+              a.metadata->>'observationId' AS "replyTo",
               CASE WHEN a.type IN ('public_response', 'client_observation') OR a.metadata->>'newStatus' IN ('RECEIVED', 'RESOLVED', 'REJECTED')
                    THEN a.content ELSE 'El estado de la solicitud fue actualizado.' END AS content,
               CASE WHEN a.type = 'public_response' THEN trim(concat(u.first_name, ' ', u.last_name))

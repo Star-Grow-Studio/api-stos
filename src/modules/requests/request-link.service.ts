@@ -42,6 +42,24 @@ export class RequestLink {
     return this.record(tx, rows[0], userId, REOPENED_NOTE, { newStatus: 'IN_PROGRESS' });
   }
 
+  /** Respuesta a una observación del solicitante; `null` si `observationId` no es una de ellas. */
+  async answer(
+    tx: EntityManager,
+    assignmentId: string,
+    observationId: string,
+    userId: string,
+    content: string,
+  ): Promise<RequestEvent | null> {
+    const [rows] = await tx.query(
+      `UPDATE requests r SET updated_at = now()
+         FROM request_activities o
+        WHERE o.id = $2 AND o.request_id = r.id AND o.type = 'client_observation' AND r.assignment_id = $1
+        RETURNING r.id, r.tenant_id AS "tenantId", r.assignee_id AS "assigneeId"`,
+      [assignmentId, observationId],
+    );
+    return this.record(tx, rows[0], userId, content, { observationId }, 'public_response');
+  }
+
   publish(event: RequestEvent | null): void {
     if (event) this.events.publish(event);
   }
@@ -52,12 +70,13 @@ export class RequestLink {
     userId: string,
     content: string,
     metadata: Record<string, unknown>,
+    type: 'status_change' | 'public_response' = 'status_change',
   ): Promise<RequestEvent | null> {
     if (!request) return null;
     await tx.query(
       `INSERT INTO request_activities (request_id, type, author_id, content, metadata)
-       VALUES ($1, 'status_change', $2, $3, $4)`,
-      [request.id, userId, content, JSON.stringify(metadata)],
+       VALUES ($1, $5, $2, $3, $4)`,
+      [request.id, userId, content, JSON.stringify(metadata), type],
     );
     return { tenantId: request.tenantId, requestId: request.id, userIds: [request.assigneeId], isPublic: true };
   }

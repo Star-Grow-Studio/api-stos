@@ -4,7 +4,7 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
-import { useDefaultRules } from './demo-rules';
+import { forgetNotifications, useDefaultRules } from './demo-rules';
 import { MailService } from '../src/modules/mail/mail.service';
 
 const PNG = Buffer.from(
@@ -52,6 +52,7 @@ describe('Solicitudes (e2e)', () => {
   });
 
   afterAll(async () => {
+    await forgetNotifications(db, projectId);
     await db.query(
       `DELETE FROM files WHERE entity_type = 'request' AND entity_id IN (SELECT id FROM requests WHERE project_id = $1)`,
       [projectId],
@@ -177,10 +178,30 @@ describe('Solicitudes (e2e)', () => {
       const { activities } = (await http.get(one).set(as(token)).expect(200)).body;
       expect(activities[0]).toMatchObject({ type: 'client_observation', content: 'Sigue goteando', authorName: 'Mariana' });
       expect(activities[0].attachments).toHaveLength(1);
-      const [observation] = (await http.get(`${assignment}/request-observations`).set(as(token)).expect(200)).body;
-      expect(observation).toMatchObject({ content: 'Sigue goteando', authorName: 'Mariana' });
+      const [observation] = (await http.get(`${assignment}/feedback`).set(as(token)).expect(200)).body;
+      expect(observation).toMatchObject({
+        category: 'cliente', comment: 'Sigue goteando', authorName: 'Mariana', authorContact: 'mariana@correo.co',
+      });
       expect(observation.photos).toHaveLength(1);
     }
+    // El colaborador y el administrador le responden desde la asignación y el solicitante lo ve en vivo.
+    const [observation] = (await http.get(`${assignment}/feedback`).set(as(admin)).expect(200)).body;
+    const answer = (parent: string, token: string, comment: string) =>
+      http.post(`${assignment}/feedback/${parent}/replies`).set(as(token)).send({ comment });
+    const waiting = await visitor.updates();
+    await answer(observation.id, employee, 'Voy en camino').expect(201);
+    expect(await visitor.updates()).toBe(waiting + 1);
+    const [answered] = (await answer(observation.id, admin, 'Confirmado').expect(201)).body;
+    expect(answered.replies.map((r: { comment: string }) => r.comment)).toEqual(['Voy en camino', 'Confirmado']);
+    await answer(projectId, admin, 'A nadie').expect(404);
+    // Lo que el equipo se escribe entre sí no sale al portal.
+    const team = (await http.post(`${assignment}/feedback`).set(as(admin))
+      .send({ category: 'comentario', comment: 'Charla interna' }).expect(201)).body;
+    expect(team[0]).toMatchObject({ category: 'comentario', comment: 'Charla interna' });
+    await answer(team[0].id, employee, 'Réplica interna').expect(201);
+    const seenByClient = (await http.get(link).expect(200)).body.publicActivities;
+    expect(seenByClient.filter((a: { replyTo: string | null }) => a.replyTo === observation.id)).toHaveLength(2);
+    expect(JSON.stringify(seenByClient)).not.toMatch(/Charla interna|Réplica interna/);
 
     const before = await visitor.updates();
     await http.post(`${assignment}/complete`).set(as(employee)).send({ comment: 'Novedad resuelta al completar' }).expect(200);

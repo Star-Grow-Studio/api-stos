@@ -14,3 +14,17 @@ export async function useDefaultRules(db: DataSource): Promise<() => Promise<unk
   await set({});
   return () => set(row.operations);
 }
+
+/** Borra los avisos que las pruebas dejaron en los usuarios de demostración. Va antes de borrar el proyecto. */
+export function forgetNotifications(db: DataSource, projectId: string): Promise<unknown> {
+  return db.query(
+    `DELETE FROM notifications n
+      WHERE n.url IN (SELECT '/app/requests/' || id FROM requests WHERE project_id = $1)
+         OR n.url IN (SELECT '/app/assignments/' || id FROM assignments WHERE project_id = $1)
+         OR (n.url = '/app/assignments' AND EXISTS (
+              SELECT 1 FROM assignments a
+               WHERE a.project_id = $1 AND a.tenant_id = n.tenant_id AND n.created_at >= a.created_at
+                 AND n.title = 'A-' || lpad(a.number::text, 3, '0') || ' reasignada'))`,
+    [projectId],
+  );
+}
