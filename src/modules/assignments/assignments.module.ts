@@ -16,10 +16,11 @@ import { NonComplianceService } from './non-compliance.service';
 import { OfflinePackService } from './offline-pack.service';
 import { PushService } from './push.service';
 import { WeeklyDigest } from './weekly-digest.service';
+import { ProjectsModule } from '../projects/projects.module';
 import { RequestLinkModule } from '../requests/request-link.module';
 
 @Module({
-  imports: [RequestLinkModule, AccessControlModule, AuditModule, FilesModule, MailModule],
+  imports: [RequestLinkModule, AccessControlModule, AuditModule, FilesModule, MailModule, ProjectsModule],
   exports: [AssignmentsService, AssignmentEvents, PushService],
   controllers: [AssignmentsController, PushController, RecurrentTasksController, EvidenceController],
   providers: [AssignmentsService, AssignmentFeedbackService, OfflinePackService, NonComplianceService, AssignmentManagementService, RecurrentTasksService, AssignmentEvents, PushService, EvidenceService, WeeklyDigest],

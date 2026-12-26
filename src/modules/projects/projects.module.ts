@@ -21,5 +21,6 @@ import { ProjectsService } from './projects.service';
   imports: [TypeOrmModule.forFeature([ProjectEntity, AreaEntity]), AccessControlModule, AuditModule, FilesModule],
   controllers: [ProjectsController, ProjectPhotosController, AreasController, ProjectMembersController, ProjectLocationController],
   providers: [ProjectsRepository, ProjectsService, AreasRepository, AreasService, ProjectAccessService, ProjectMembersService],
+  exports: [ProjectsService, AreasService],
 })
 export class ProjectsModule {}

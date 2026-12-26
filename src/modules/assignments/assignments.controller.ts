@@ -98,6 +98,13 @@ export class AssignmentsController {
     return this.offlinePack.build(user);
   }
 
+  /** Lo que necesita el formulario para crear asignaciones sin conexión. */
+  @Get('offline-pack/planning')
+  @RequirePermissions('assignments:create')
+  planningPack(@CurrentUser() user: AuthUser) {
+    return this.offlinePack.planning(user);
+  }
+
   @Get(':id')
   @RequirePermissions('assignments:read')
   get(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
@@ -106,8 +113,13 @@ export class AssignmentsController {
 
   @Post()
   @RequirePermissions('assignments:create')
-  create(@Body() dto: CreateAssignmentDto, @CurrentUser() user: AuthUser, @ClientIp() ip: string | null) {
-    return this.assignments.create(user, dto, ip);
+  create(
+    @Body() dto: CreateAssignmentDto,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+    @Operation() operation: FieldOperation,
+  ) {
+    return this.assignments.create(user, dto, ip, operation);
   }
 
   @Put(':id')

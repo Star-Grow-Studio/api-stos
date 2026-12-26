@@ -10,6 +10,8 @@ export interface FieldOperation {
   readonly ageMs: number;
 }
 
+const CREATED = 'assignment.created';
+
 export const NOW: FieldOperation = { id: null, ageMs: 0 };
 
 /** Cabeceras `X-Operation-Id` y `X-Operation-Age` (ms). */
@@ -36,6 +38,41 @@ export async function alreadyApplied(
   );
   if (row && row.assignmentId !== assignmentId) throw new ConflictException('El identificador ya se usó en otra asignación');
   return !!row;
+}
+
+/** La asignación que ya se creó con este identificador, si el dispositivo repite el envío. */
+export async function alreadyCreated(
+  db: DataSource | EntityManager,
+  userId: string,
+  { id }: FieldOperation,
+): Promise<string | null> {
+  if (!id) return null;
+  const [row] = await db.query(
+    `SELECT assignment_id AS "assignmentId", action FROM field_operations WHERE user_id = $1 AND id = $2`,
+    [userId, id],
+  );
+  if (row && row.action !== CREATED) throw new ConflictException('El identificador ya se usó en otra acción');
+  return row?.assignmentId ?? null;
+}
+
+/**
+ * Anota la creación. `created_at` sigue siendo cuándo llegó, que es desde cuándo existe para el
+ * colaborador; aquí queda cuándo se creó en el dispositivo.
+ */
+export async function recordCreation(
+  tx: EntityManager,
+  userId: string,
+  assignmentId: string,
+  { id, ageMs }: FieldOperation,
+): Promise<Date> {
+  const [{ at }] = await tx.query(`SELECT now() - $1::float8 * interval '1 millisecond' AS at`, [ageMs]);
+  if (id) {
+    await tx.query(
+      `INSERT INTO field_operations (user_id, id, assignment_id, action, performed_at) VALUES ($1, $2, $3, $4, $5)`,
+      [userId, id, assignmentId, CREATED, at],
+    );
+  }
+  return at as Date;
 }
 
 /** Se lanza al repetirse una acción en paralelo: deshace la transacción sin ser un fallo. */

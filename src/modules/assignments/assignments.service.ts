@@ -14,7 +14,15 @@ import { FilesService } from '../files/files.service';
 import type { FileMetadata, FileTarget, UploadedFileLike } from '../files/files.types';
 import { AssignmentEvents } from './assignment-events.service';
 import type { CompleteDto, CreateAssignmentDto, EvidenceDto, LocationDto } from './dto';
-import { NOW, RepeatedOperation, alreadyApplied, applyOnce, type FieldOperation } from './field-operation';
+import {
+  NOW,
+  RepeatedOperation,
+  alreadyApplied,
+  alreadyCreated,
+  applyOnce,
+  recordCreation,
+  type FieldOperation,
+} from './field-operation';
 import { PushService } from './push.service';
 import { TODAY_SQL } from './today';
 import { attachmentScope } from '../requests/attachments';
@@ -186,17 +194,27 @@ export class AssignmentsService {
     return Array.isArray(row?.quickComments) ? row.quickComments : [];
   }
 
-  async create(user: AuthUser, dto: CreateAssignmentDto, ip: string | null): Promise<AssignmentView> {
+  async create(
+    user: AuthUser,
+    dto: CreateAssignmentDto,
+    ip: string | null,
+    operation = NOW,
+  ): Promise<AssignmentView> {
     const tenantId = tenantOf(user);
+    const existing = await alreadyCreated(this.dataSource, user.userId, operation);
+    if (existing) return this.get(user, existing);
     if (!(await this.assignees(tenantId, dto.assigneeId)).length) {
       throw new BadRequestException('Elige un colaborador activo de la empresa');
     }
     if (dto.startDate && dto.startDate > dto.dueDate) {
       throw new BadRequestException('La fecha límite no puede ser anterior a la de inicio');
     }
-    const id = await this.dataSource.transaction(async (tx) => {
+    const { id, repeated } = await this.dataSource.transaction(async (tx) => {
       // Bloquear el tenant serializa la numeración.
       await tx.query(`SELECT 1 FROM tenants WHERE id = $1 FOR UPDATE`, [tenantId]);
+      // Con el bloqueo, una repetición en paralelo ya se ve.
+      const created = await alreadyCreated(tx, user.userId, operation);
+      if (created) return { id: created, repeated: true };
       const [project] = await tx.query(
         `SELECT latitude FROM projects WHERE id = $1 AND tenant_id = $2 AND archived_at IS NULL`,
         [dto.projectId, tenantId],
@@ -220,12 +238,16 @@ export class AssignmentsService {
         description: dto.description?.trim() || null,
         tasks: titles.length ? titles : [dto.title],
       });
-      await this.log(tx, 'assignment.created', user, newId, ip, { assigneeId: dto.assigneeId });
-      return newId;
+      const at = await recordCreation(tx, user.userId, newId, operation);
+      await this.log(tx, 'assignment.created', user, newId, ip, {
+        assigneeId: dto.assigneeId,
+        ...(operation.ageMs > OFFLINE_AFTER_MS && { performedAt: at }),
+      });
+      return { id: newId, repeated: false };
     });
 
     const created = await this.get(user, id);
-    this.announceNew(tenantId, created);
+    if (!repeated) this.announceNew(tenantId, created);
     return created;
   }
 

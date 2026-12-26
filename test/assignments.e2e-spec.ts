@@ -198,6 +198,30 @@ describe('Asignaciones (e2e)', () => {
     await http.post(`${url}/start`).set({ ...as(employee), 'X-Operation-Age': '-5' }).expect(400);
   });
 
+  it('creada sin conexión, se crea una sola vez aunque se repita el envío', async () => {
+    const planning = (await http.get('/api/assignments/offline-pack/planning').set(as(admin)).expect(200)).body;
+    await http.get('/api/assignments/offline-pack/planning').set(as(employee)).expect(403);
+    // Misma forma que lo que consulta el formulario.
+    const same = async (path: string) => (await http.get(`/api${path}`).set(as(admin)).expect(200)).body;
+    expect(planning.projects).toEqual(await same('/projects?limit=100'));
+    expect(planning.assignees).toEqual(await same('/assignments/assignees'));
+    const place = planning.places.find((p: { projectId: string }) => p.projectId === projectId);
+    expect(place.location).toEqual(await same(`/projects/${projectId}/location`));
+    expect(place.areas).toEqual(await same(`/projects/${projectId}/areas`));
+
+    const headers = { ...as(admin), 'X-Operation-Id': randomUUID(), 'X-Operation-Age': String(2 * 3_600_000) };
+    const send = () => http.post('/api/assignments').set(headers).send(body()).expect(201);
+    const ids = (await Promise.all([send(), send(), send()])).map((r) => r.body.id);
+    ids.push((await send()).body.id);
+    expect(new Set(ids).size).toBe(1);
+    const [{ hours }] = await db.query(
+      `SELECT round(extract(epoch FROM received_at - performed_at) / 3600)::int AS hours
+         FROM field_operations WHERE assignment_id = $1 AND action = 'assignment.created'`,
+      [ids[0]],
+    );
+    expect(hours).toBe(2);
+  });
+
   it('no se completa con menos de 2 fotos', async () => {
     const other = (await http.post('/api/assignments').set(as(admin)).send({ ...body(), tasks: ['Revisar'] }).expect(201))
       .body as typeof assignment;
