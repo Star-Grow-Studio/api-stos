@@ -1,7 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
-import { groupsJsonSql } from '../access-control/groups.sql';
+import { canSql, groupsJsonSql } from '../access-control/groups.sql';
 import { AuditService } from '../audit/audit.service';
 import type { UpdateCollaboratorDto } from './dto';
 
@@ -15,8 +15,7 @@ const SELECT = `
                      FROM project_members m JOIN projects p ON p.id = m.project_id AND p.archived_at IS NULL
                      LEFT JOIN project_team pt ON pt.project_id = m.project_id AND pt.user_id = m.user_id AND pt.active
                     WHERE m.user_id = u.id AND m.tenant_id = tu.tenant_id), '[]') AS projects,
-         EXISTS (SELECT 1 FROM tenant_role_permissions(tu.tenant_id, tu.role_id) rp JOIN permissions pm ON pm.id = rp.permission_id
-                  WHERE pm.code = 'projects:read-all') AS "seesAllProjects",
+         ${canSql('tu.id', 'projects:read-all')} AS "seesAllProjects",
          a.active, a.in_progress AS "inProgress", a.completed, a.total
     FROM tenant_users tu
     JOIN users u ON u.id = tu.user_id
