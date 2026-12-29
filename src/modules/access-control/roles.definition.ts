@@ -10,6 +10,10 @@ export interface RoleDef {
   readonly permissions: '*' | readonly PermissionCode[];
 }
 
+/**
+ * Los de plataforma son roles. Los de tenant son la plantilla de los grupos con los que arranca
+ * cada empresa (`default-groups.ts`): cambiarlos aquí no altera los grupos que ya existen.
+ */
 export const ROLES = [
   // Plataforma
   { code: 'super_admin', name: 'Super administrador', scope: 'platform', permissions: '*' },
@@ -32,6 +36,7 @@ export const ROLES = [
       'users:update',
       'users:assign-role',
       'projects:access',
+      'projects:portfolio',
       'projects:read',
       'projects:read-all',
       'projects:create',
@@ -78,6 +83,7 @@ export const ROLES = [
     description: 'Consulta avance de proyectos, informes, evidencias y envía retroalimentación',
     permissions: [
       'projects:access',
+      'projects:portfolio',
       'projects:read',
       'evidence:access',
       'evidence:read',

@@ -7,6 +7,7 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import { joinDemo } from './demo-groups';
 import { forgetNotifications, useDefaultRules } from './demo-rules';
 import { RecurrentTasksService } from '../src/modules/assignments/recurrent-tasks.service';
 import { NonComplianceService } from '../src/modules/assignments/non-compliance.service';
@@ -65,11 +66,7 @@ describe('Asignaciones (e2e)', () => {
       `INSERT INTO users (email, password_hash, first_name, last_name) VALUES ($1, $2, 'Segundo', 'E2E') RETURNING id`,
       [otherEmail, await argon2.hash('Dev12345!')],
     );
-    await db.query(
-      `INSERT INTO tenant_users (tenant_id, user_id, role_id)
-       SELECT t.id, $1, r.id FROM tenants t, roles r WHERE t.slug = 'demo' AND r.code = 'employee'`,
-      [otherId],
-    );
+    await joinDemo(db, otherId, 'Colaboradores');
     otherEmployeeId = otherId;
     projectId = (
       await http

@@ -1,13 +1,14 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
+import { groupsJsonSql } from '../access-control/groups.sql';
 import { AuditService } from '../audit/audit.service';
 import type { UpdateCollaboratorDto } from './dto';
 
 const SELECT = `
   SELECT u.id, u.email, trim(concat(u.first_name, ' ', u.last_name)) AS name, u.phone,
          u.job_title AS "jobTitle", u.specialty, u.avatar_url AS "avatarUrl",
-         tu.status, tu.created_at AS "joinedAt", r.code AS "roleCode", r.name AS "roleName",
+         tu.status, tu.created_at AS "joinedAt", ${groupsJsonSql('tu.id')} AS groups,
          (SELECT max(t.created_at) FROM refresh_tokens t
            WHERE t.user_id = u.id AND t.tenant_id = tu.tenant_id) AS "lastActiveAt",
          coalesce((SELECT json_agg(json_build_object('id', p.id, 'name', p.name, 'code', p.code) ORDER BY p.name)
@@ -16,7 +17,6 @@ const SELECT = `
          a.active, a.in_progress AS "inProgress", a.completed, a.total
     FROM tenant_users tu
     JOIN users u ON u.id = tu.user_id
-    JOIN roles r ON r.id = tu.role_id
     CROSS JOIN LATERAL (
          SELECT count(*) FILTER (WHERE status IN ('pending', 'in_progress'))::int AS active,
                 count(*) FILTER (WHERE status = 'in_progress')::int AS in_progress,
@@ -33,8 +33,13 @@ export class CollaboratorsService {
     private readonly audit: AuditService,
   ) {}
 
-  list(tenantId: string) {
-    return this.dataSource.query(`${SELECT} ORDER BY lower(u.first_name), lower(u.last_name)`, [tenantId]);
+  /** Sin permiso para ver la ficha se omite el teléfono. */
+  async list(tenantId: string, withContact: boolean) {
+    const rows: { phone: string | null }[] = await this.dataSource.query(
+      `${SELECT} ORDER BY lower(u.first_name), lower(u.last_name)`,
+      [tenantId],
+    );
+    return withContact ? rows : rows.map((row) => ({ ...row, phone: null }));
   }
 
   async update(tenantId: string, userId: string, dto: UpdateCollaboratorDto, actor: AuthUser, ip: string | null) {

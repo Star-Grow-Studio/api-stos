@@ -9,12 +9,16 @@ import { DataSource, EntityManager } from 'typeorm';
 import { AuthUser } from '../../common/auth/auth-user';
 import { isUniqueViolation } from '../../common/db-utils';
 import { assertPasswordPolicy, checkPasswordPolicy } from '../../common/security/password-policy';
+import { invitationGroupNamesSql } from '../access-control/groups.sql';
 import { AuditService } from '../audit/audit.service';
 import { MailService } from '../mail/mail.service';
 import { InviteUserDto } from './dto';
 import { Db, MembershipPolicyService } from './membership-policy.service';
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+const GROUP_IDS_OF = (invitation: string) =>
+  `ARRAY(SELECT ig.group_id FROM invitation_groups ig WHERE ig.invitation_id = ${invitation})`;
+const GROUP_IDS = GROUP_IDS_OF('invitations.id');
 const invalid = () =>
   new BadRequestException({ message: 'Invitación inválida o vencida', code: 'INVALID_INVITATION' });
 
@@ -22,8 +26,8 @@ const invalid = () =>
 export interface InvitationProject { id: string; role: string }
 
 interface PendingInvitation {
-  id: string; tenantId: string; email: string; roleId: string;
-  tenantName: string; roleName: string; userExists: boolean; expiresAt: Date;
+  id: string; tenantId: string; email: string; groupIds: string[];
+  tenantName: string; groupNames: string; userExists: boolean; expiresAt: Date;
 }
 
 @Injectable()
@@ -47,7 +51,7 @@ export class InvitationsService {
 
   async create(
     tx: EntityManager,
-    input: { tenantId: string; email: string; roleId: string; invitedBy: string; replacePending?: boolean },
+    input: { tenantId: string; email: string; groupIds: string[]; invitedBy: string; replacePending?: boolean },
   ) {
     const email = input.email.trim();
     await this.policy.lockActiveTenant(tx, input.tenantId);
@@ -90,10 +94,15 @@ export class InvitationsService {
 
     const token = randomBytes(32).toString('base64url'); // 43 caracteres, 256 bits
     const [row] = await tx.query(
-      `INSERT INTO invitations (tenant_id, email, role_id, token_hash, invited_by, expires_at)
-       VALUES ($1, $2, $3, $4, $5, now() + interval '1 day' * $6::int)
+      `INSERT INTO invitations (tenant_id, email, token_hash, invited_by, expires_at)
+       VALUES ($1, $2, $3, $4, now() + interval '1 day' * $5::int)
        RETURNING id, expires_at AS "expiresAt"`,
-      [input.tenantId, email, input.roleId, sha256(token), input.invitedBy, this.ttlDays],
+      [input.tenantId, email, sha256(token), input.invitedBy, this.ttlDays],
+    );
+    await tx.query(
+      `INSERT INTO invitation_groups (invitation_id, group_id)
+       SELECT $1, id FROM permission_groups WHERE tenant_id = $2 AND id = ANY($3::uuid[])`,
+      [row.id, input.tenantId, input.groupIds],
     );
     // La que se acaba de reemplazar podía traer proyectos: pasan a la nueva. now() es el de esta transacción.
     await tx.query(
@@ -110,18 +119,17 @@ export class InvitationsService {
   async deliver(invitationId: string, token: string): Promise<boolean> {
     try {
       const [d] = await this.dataSource.query(
-        `SELECT i.email, t.name AS "tenantName", r.name AS "roleName",
+        `SELECT i.email, t.name AS "tenantName", ${invitationGroupNamesSql('i.id')} AS "groupNames",
                 COALESCE(NULLIF(trim(u.first_name || ' ' || u.last_name), ''), 'Un administrador') AS "inviterName"
            FROM invitations i
            JOIN tenants t ON t.id = i.tenant_id
-           JOIN roles r ON r.id = i.role_id
            LEFT JOIN users u ON u.id = i.invited_by
           WHERE i.id = $1`,
         [invitationId],
       );
       if (!d) return false;
       await this.mail.sendInvitation(d.email, {
-        tenantName: d.tenantName, inviterName: d.inviterName, roleName: d.roleName,
+        tenantName: d.tenantName, inviterName: d.inviterName, groupNames: d.groupNames ?? 'Sin grupo',
         link: `${this.appUrl}/accept-invitation#token=${token}`, // el token va en el fragmento
         ttlDays: this.ttlDays,
       });
@@ -140,16 +148,15 @@ export class InvitationsService {
     const inv = await this.dataSource.transaction(async (tx) => {
       // El proyecto se bloquea antes que el tenant, como en la aceptación: así no se cruzan.
       if (project) await this.lockProject(tx, tenantId, project.id);
-      const actorRoleId = await this.policy.requireActorRole(tx, tenantId, actor.userId);
-      const role = await this.policy.findTenantRole(tx, dto.roleCode);
-      await this.policy.assertCanAssign(tx, tenantId, actorRoleId, role.id);
+      const { ids: groupIds, names } = await this.policy.resolveGroups(tx, tenantId, dto.groupIds);
+      this.policy.assertCanAssign(await this.policy.requireActor(tx, tenantId, actor.userId), groupIds);
 
-      const created = await this.create(tx, { tenantId, email: dto.email, roleId: role.id, invitedBy: actor.userId });
+      const created = await this.create(tx, { tenantId, email: dto.email, groupIds, invitedBy: actor.userId });
       if (project) await this.linkProject(tx, created.id, project, true);
       await this.audit.log({
         action: 'invitation.created', actorId: actor.userId, tenantId,
         entityType: 'invitation', entityId: created.id, ip,
-        metadata: { email: created.email, roleCode: role.code, ...(project && { projectId: project.id }) },
+        metadata: { email: created.email, groups: names, ...(project && { projectId: project.id }) },
       }, tx);
       return created;
     });
@@ -181,10 +188,9 @@ export class InvitationsService {
     return this.dataSource.query(
       `SELECT i.id, i.email, i.created_at AS "createdAt", i.expires_at AS "expiresAt",
               (i.expires_at <= now()) AS expired, i.last_sent_at AS "lastSentAt",
-              r.code AS "roleCode", r.name AS "roleName",
+              COALESCE(${invitationGroupNamesSql('i.id')}, 'Sin grupo') AS "groupNames",
               COALESCE(NULLIF(trim(u.first_name || ' ' || u.last_name), ''), u.email) AS "invitedBy"
          FROM invitations i
-         JOIN roles r ON r.id = i.role_id
          LEFT JOIN users u ON u.id = i.invited_by
         WHERE i.tenant_id = $1 AND i.accepted_at IS NULL AND i.revoked_at IS NULL
         ORDER BY i.created_at DESC
@@ -195,11 +201,11 @@ export class InvitationsService {
 
   async resend(tenantId: string, id: string, actor: AuthUser, ip: string | null) {
     const out = await this.dataSource.transaction(async (tx) => {
-      const actorRoleId = await this.policy.requireActorRole(tx, tenantId, actor.userId);
+      const member = await this.policy.requireActor(tx, tenantId, actor.userId);
       await this.policy.lockActiveTenant(tx, tenantId);
 
       const [inv] = await tx.query(
-        `SELECT role_id AS "roleId", (expires_at <= now()) AS expired,
+        `SELECT ${GROUP_IDS} AS "groupIds", (expires_at <= now()) AS expired,
                 (last_sent_at > now() - interval '60 seconds') AS cooling
            FROM invitations
           WHERE id = $1 AND tenant_id = $2 AND accepted_at IS NULL AND revoked_at IS NULL
@@ -207,7 +213,7 @@ export class InvitationsService {
         [id, tenantId],
       );
       if (!inv) throw new NotFoundException('Invitación no encontrada');
-      await this.policy.assertCanAssign(tx, tenantId, actorRoleId, inv.roleId);
+      this.policy.assertCanAssign(member, inv.groupIds);
       if (inv.cooling) {
         throw new HttpException(
           { message: 'Espera un minuto antes de reenviar', code: 'RESEND_COOLDOWN' },
@@ -236,15 +242,15 @@ export class InvitationsService {
 
   async revoke(tenantId: string, id: string, actor: AuthUser, ip: string | null) {
     await this.dataSource.transaction(async (tx) => {
-      const actorRoleId = await this.policy.requireActorRole(tx, tenantId, actor.userId);
+      const member = await this.policy.requireActor(tx, tenantId, actor.userId);
       const [inv] = await tx.query(
-        `SELECT role_id AS "roleId" FROM invitations
+        `SELECT ${GROUP_IDS} AS "groupIds" FROM invitations
           WHERE id = $1 AND tenant_id = $2 AND accepted_at IS NULL AND revoked_at IS NULL
           FOR UPDATE`,
         [id, tenantId],
       );
       if (!inv) throw new NotFoundException('Invitación no encontrada');
-      await this.policy.assertCanAssign(tx, tenantId, actorRoleId, inv.roleId);
+      this.policy.assertCanAssign(member, inv.groupIds);
 
       await tx.query(`UPDATE invitations SET revoked_at = now() WHERE id = $1`, [id]);
       await this.audit.log({
@@ -259,14 +265,14 @@ export class InvitationsService {
   /** Invita (o reemplaza la invitación vigente) de un administrador para un tenant. */
   async inviteTenantAdmin(tenantId: string, email: string, actor: AuthUser, ip: string | null) {
     const inv = await this.dataSource.transaction(async (tx) => {
-      const role = await this.policy.findTenantRole(tx, 'tenant_admin');
+      const group = await this.policy.adminGroup(tx, tenantId);
       const created = await this.create(tx, {
-        tenantId, email, roleId: role.id, invitedBy: actor.userId, replacePending: true,
+        tenantId, email, groupIds: [group.id], invitedBy: actor.userId, replacePending: true,
       });
       await this.audit.log({
         action: 'invitation.created', actorId: actor.userId, tenantId,
         entityType: 'invitation', entityId: created.id, ip,
-        metadata: { email: created.email, roleCode: 'tenant_admin', viaPlatform: true },
+        metadata: { email: created.email, groups: [group.name], viaPlatform: true },
       }, tx);
       return created;
     });
@@ -281,7 +287,7 @@ export class InvitationsService {
     const inv = await this.findPending(this.dataSource, token);
     if (!inv) throw invalid();
     return {
-      email: inv.email, tenantName: inv.tenantName, roleName: inv.roleName,
+      email: inv.email, tenantName: inv.tenantName, groupNames: inv.groupNames,
       userExists: inv.userExists, expiresAt: inv.expiresAt,
     };
   }
@@ -350,12 +356,11 @@ export class InvitationsService {
 
   private async findPending(db: Db, token: string, forUpdate = false): Promise<PendingInvitation | null> {
     const [inv] = await db.query(
-      `SELECT i.id, i.tenant_id AS "tenantId", i.email, i.role_id AS "roleId",
-              t.name AS "tenantName", r.name AS "roleName", i.expires_at AS "expiresAt",
+      `SELECT i.id, i.tenant_id AS "tenantId", i.email, ${GROUP_IDS_OF('i.id')} AS "groupIds",
+              t.name AS "tenantName", COALESCE(${invitationGroupNamesSql('i.id')}, 'Sin grupo') AS "groupNames", i.expires_at AS "expiresAt",
               EXISTS (SELECT 1 FROM users u WHERE u.email = i.email) AS "userExists"
          FROM invitations i
          JOIN tenants t ON t.id = i.tenant_id AND t.status = 'active'
-         JOIN roles r ON r.id = i.role_id AND r.is_active
         WHERE i.token_hash = $1 AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > now()
         ${forUpdate ? 'FOR UPDATE OF i' : ''}`,
       [sha256(token)],
@@ -365,8 +370,12 @@ export class InvitationsService {
 
   private async addMember(tx: EntityManager, inv: PendingInvitation, userId: string, ip: string | null) {
     await tx.query(
-      `INSERT INTO tenant_users (tenant_id, user_id, role_id, status) VALUES ($1, $2, $3, 'active')`,
-      [inv.tenantId, userId, inv.roleId],
+      `WITH member AS (
+         INSERT INTO tenant_users (tenant_id, user_id, status) VALUES ($1, $2, 'active') RETURNING id, tenant_id
+       )
+       INSERT INTO permission_group_members (group_id, tenant_user_id, tenant_id)
+       SELECT g, member.id, member.tenant_id FROM member CROSS JOIN unnest($3::uuid[]) g`,
+      [inv.tenantId, userId, inv.groupIds],
     );
     await tx.query(`UPDATE invitations SET accepted_at = now(), accepted_by = $2 WHERE id = $1`, [inv.id, userId]);
     await this.joinProjects(tx, inv, userId);

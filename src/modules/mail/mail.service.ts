@@ -53,12 +53,12 @@ export class MailService {
 
   sendInvitation(
     to: string,
-    p: { tenantName: string; inviterName: string; roleName: string; link: string; ttlDays: number },
+    p: { tenantName: string; inviterName: string; groupNames: string; link: string; ttlDays: number },
   ) {
     return this.send(
       to,
       `${p.inviterName} te invitó a ${p.tenantName} en ${this.appName}`,
-      `Hola,\n\n${p.inviterName} te invitó a unirte a ${p.tenantName} en ${this.appName} con el rol de ${p.roleName}.\n\n` +
+      `Hola,\n\n${p.inviterName} te invitó a unirte a ${p.tenantName} en ${this.appName} en el grupo ${p.groupNames}.\n\n` +
         `Acepta la invitación aquí:\n\n    ${p.link}\n\n` +
         `El enlace vence en ${p.ttlDays} días y solo puede usarse una vez. ` +
         `Si no esperabas esta invitación, ignora este mensaje.`,

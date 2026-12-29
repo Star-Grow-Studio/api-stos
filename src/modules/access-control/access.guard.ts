@@ -9,7 +9,7 @@ import { Reflector } from '@nestjs/core';
 import { AuthUser } from '../../common/auth/auth-user';
 import { ALLOW_PENDING_PASSWORD_CHANGE, AUTH_ONLY, IS_PUBLIC } from '../../common/auth/decorators';
 import { AccessService } from './access.service';
-import { MODULES_KEY, PERMISSIONS_KEY } from './decorators';
+import { ANY_PERMISSIONS_KEY, MODULES_KEY, PERMISSIONS_KEY } from './decorators';
 
 @Injectable()
 export class AccessGuard implements CanActivate {
@@ -40,9 +40,10 @@ export class AccessGuard implements CanActivate {
     }
 
     const permissions = get<string[]>(PERMISSIONS_KEY);
+    const anyOf = get<string[]>(ANY_PERMISSIONS_KEY);
     const modules = get<string[]>(MODULES_KEY);
 
-    if (!permissions && !modules) {
+    if (!permissions && !anyOf && !modules) {
       // Solo se permite sin política si se declaró explícitamente @AuthOnly()
       if (get<boolean>(AUTH_ONLY)) return true;
       throw new ForbiddenException('Endpoint sin política de acceso');
@@ -62,6 +63,10 @@ export class AccessGuard implements CanActivate {
       permissions?.length &&
       !permissions.every((p) => access.permissions.includes(p))
     ) {
+      throw new ForbiddenException('Permisos insuficientes');
+    }
+
+    if (anyOf?.length && !anyOf.some((p) => access.permissions.includes(p))) {
       throw new ForbiddenException('Permisos insuficientes');
     }
 

@@ -2,13 +2,14 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
-  InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { AuthUser } from '../../common/auth/auth-user';
 import { escapeLike, isUniqueViolation, WhereBuilder } from '../../common/db-utils';
 import { AccessService } from '../access-control/access.service';
+import { createDefaultGroups } from '../access-control/default-groups';
+import { isAdminSql } from '../access-control/groups.sql';
 import { AuditService } from '../audit/audit.service';
 import { InvitationsService } from '../members/invitations.service';
 import { RESERVED_SLUGS, STATUS_TRANSITIONS, TenantStatus, UUID_REGEX } from './constants';
@@ -227,15 +228,15 @@ export class TenantsAdminService {
                 tu.status
            FROM tenant_users tu
            JOIN users u ON u.id = tu.user_id
-           JOIN roles r ON r.id = tu.role_id
-          WHERE tu.tenant_id = $1 AND r.code = 'tenant_admin'
+          WHERE tu.tenant_id = $1 AND ${isAdminSql('tu.id')}
           ORDER BY u.email`,
         [tenantId],
       ),
       this.dataSource.query(
         `SELECT i.id, i.email, i.expires_at AS "expiresAt", (i.expires_at <= now()) AS expired
-           FROM invitations i JOIN roles r ON r.id = i.role_id
-          WHERE i.tenant_id = $1 AND r.code = 'tenant_admin'
+           FROM invitations i JOIN invitation_groups ig ON ig.invitation_id = i.id
+           JOIN permission_groups g ON g.id = ig.group_id AND g.is_admin
+          WHERE i.tenant_id = $1
             AND i.accepted_at IS NULL AND i.revoked_at IS NULL
           ORDER BY i.created_at DESC`,
         [tenantId],
@@ -299,11 +300,6 @@ export class TenantsAdminService {
       const result = await this.dataSource.transaction(async (tx) => {
         const plan = await this.resolvePlan(tx, dto.planId, dto.planCode);
 
-        const [role] = await tx.query(
-          `SELECT id FROM roles WHERE code = 'tenant_admin' AND is_active`,
-        );
-        if (!role) throw new InternalServerErrorException('El rol tenant_admin no está sincronizado');
-
         const customDomain = dto.domain?.customDomain?.trim() || null;
         const [tenant] = await tx.query(
           `INSERT INTO tenants (
@@ -328,10 +324,11 @@ export class TenantsAdminService {
 
         await this.insertSettings(tx, tenant.id, dto.settings, dto.branding);
 
+        const groups = await createDefaultGroups(tx, tenant.id);
         const invitation = await this.invitations.create(tx, {
           tenantId: tenant.id,
           email: adminEmail,
-          roleId: role.id,
+          groupIds: [groups.tenant_admin!],
           invitedBy: actor.userId,
         });
 

@@ -1,3 +1,4 @@
+import { canSql } from '../access-control/groups.sql';
 import { TAKEN_AT } from '../files/files.types';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
@@ -72,11 +73,6 @@ export class DashboardService {
     const tenantId = tenantOf(user);
     const permissions = (await this.access.getAccess(user))?.permissions ?? [];
     const can = (code: string) => permissions.includes(code);
-    const [row] = await this.dataSource.query(
-      `SELECT r.code FROM tenant_users tu JOIN roles r ON r.id = tu.role_id
-        WHERE tu.tenant_id = $1 AND tu.user_id = $2`,
-      [tenantId, user.userId],
-    );
     return {
       tenantId,
       userId: user.userId,
@@ -86,9 +82,9 @@ export class DashboardService {
         ? null
         : can('projects:read-all')
           ? 'tenant'
-          : row?.code === 'employee'
-            ? null
-            : 'member',
+          : can('projects:portfolio')
+            ? 'member'
+            : null,
       requests: can('requests:manage'),
       collaborators: can('employees:read'),
       evidenceReview: can('evidence:review'),
@@ -181,8 +177,8 @@ export class DashboardService {
       const [row] = await this.dataSource.query(
         `SELECT count(*)::int AS n FROM tenant_users tu
            JOIN users u ON u.id = tu.user_id AND u.status = 'active'
-           JOIN roles r ON r.id = tu.role_id AND r.code = 'employee'
-          WHERE tu.tenant_id = $1 AND tu.status = 'active'`,
+          WHERE tu.tenant_id = $1 AND tu.status = 'active'
+            AND ${canExecuteSql('tu')} AND NOT ${canSql('tu.id', 'assignments:read-all')}`,
         [scope.tenantId],
       );
       summary.activeCollaborators = row.n;

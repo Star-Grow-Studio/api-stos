@@ -3,7 +3,7 @@ import { DataSource } from 'typeorm';
 import { AuthUser } from '../../common/auth/auth-user';
 
 export interface EffectiveAccess {
-  permissions: string[]; // rol ∩ plan (los :access solo si el plan incluye el módulo)
+  permissions: string[]; // grupos ∩ plan (los :access solo si el plan incluye el módulo)
   modules: string[];     // códigos de módulos incluidos en el plan del tenant
 }
 
@@ -32,7 +32,7 @@ export class AccessService {
     return value;
   }
 
-  // ---- Invalidación: llamar cuando cambie un rol, un plan, un estado, etc. ----
+  // ---- Invalidación: llamar cuando cambie un grupo, un plan, un estado, etc. ----
   invalidateUser(userId: string) {
     for (const k of this.cache.keys()) if (k.startsWith(`${userId}|`)) this.cache.delete(k);
   }
@@ -46,11 +46,10 @@ export class AccessService {
   // ---- Consultas ----
   private async loadTenant(userId: string, tenantId: string): Promise<EffectiveAccess | null> {
     const [membership] = await this.dataSource.query(
-      `SELECT t.plan_id AS "planId", tu.role_id AS "roleId"
+      `SELECT t.plan_id AS "planId", tu.id AS "memberId"
          FROM tenant_users tu
          JOIN users u   ON u.id = tu.user_id AND u.status = 'active'
          JOIN tenants t ON t.id = tu.tenant_id AND t.status = 'active'
-         JOIN roles r   ON r.id = tu.role_id AND r.is_active
         WHERE tu.user_id = $1 AND tu.tenant_id = $2 AND tu.status = 'active'`,
       [userId, tenantId],
     );
@@ -65,14 +64,14 @@ export class AccessService {
       ),
       this.dataSource.query(
         `SELECT DISTINCT p.code
-           FROM tenant_role_permissions($3, $1) rp
+           FROM tenant_member_permissions($1) rp
            JOIN permissions p ON p.id = rp.permission_id AND p.is_active AND p.scope = 'tenant'
           WHERE (
               p.type = 'action'
               OR EXISTS (SELECT 1 FROM plan_modules pm
                           WHERE pm.plan_id = $2 AND pm.module_id = p.module_id)
             )`,
-        [membership.roleId, membership.planId, tenantId],
+        [membership.memberId, membership.planId],
       ),
     ]);
 

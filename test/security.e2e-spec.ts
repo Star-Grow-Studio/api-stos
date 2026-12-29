@@ -5,6 +5,7 @@ import { DataSource } from 'typeorm';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import { joinDemo } from './demo-groups';
 import { WeeklyDigest } from '../src/modules/assignments/weekly-digest.service';
 import { codeAt } from '../src/modules/auth/totp';
 
@@ -24,7 +25,6 @@ describe('Seguridad de la cuenta (e2e)', () => {
   const cleanup = async () => {
     await db.query(`DELETE FROM tenant_users WHERE user_id IN (SELECT id FROM users WHERE email = $1)`, [EMAIL]);
     await db.query(`DELETE FROM users WHERE email = $1`, [EMAIL]);
-    await db.query(`UPDATE tenant_settings SET role_permissions = '{}'`);
   };
 
   beforeAll(async () => {
@@ -40,11 +40,7 @@ describe('Seguridad de la cuenta (e2e)', () => {
       `INSERT INTO users (email, password_hash, first_name, last_name) VALUES ($1, $2, 'Sara', 'E2E') RETURNING id`,
       [EMAIL, await argon2.hash(PASSWORD)],
     );
-    await db.query(
-      `INSERT INTO tenant_users (tenant_id, user_id, role_id)
-       SELECT t.id, $1, r.id FROM tenants t, roles r WHERE t.slug = 'demo' AND r.code = 'employee'`,
-      [id],
-    );
+    await joinDemo(db, id, 'Colaboradores');
   });
 
   afterAll(async () => {
@@ -83,27 +79,6 @@ describe('Seguridad de la cuenta (e2e)', () => {
     expect(saved.body.notifications.assignments).toEqual({ email: true, push: false });
     expect(saved.body.notifications.otra).toBeUndefined();
     expect((await app.get(WeeklyDigest).send())).toBeGreaterThanOrEqual(0);
-  });
-
-  it('la empresa cambia lo que puede un rol y aplica de inmediato', async () => {
-    const login = async (email: string, password: string) =>
-      (await http.post('/api/auth/login').set('X-Forwarded-For', ip()).send({ email, password }).expect(200)).body;
-    const me = { Authorization: `Bearer ${(await login(EMAIL, PASSWORD)).accessToken}` };
-    const admin = { Authorization: `Bearer ${(await login('admin@demo.local', DEV_PASSWORD)).accessToken}` };
-    const mine = async () => (await http.get('/api/me/access').set(me).expect(200)).body.permissions as string[];
-
-    const matrix = (await http.get('/api/settings/permissions').set(admin).expect(200)).body;
-    const employee = matrix.roles.find((r: { code: string }) => r.code === 'employee');
-    expect(await mine()).not.toContain('assignments:create');
-    await http.put('/api/settings/permissions/employee').set(me).send({ permissions: [] }).expect(403);
-    await http.put('/api/settings/permissions/tenant_admin').set(admin).send({ permissions: [] }).expect(400);
-
-    await http.put('/api/settings/permissions/employee').set(admin)
-      .send({ permissions: [...employee.permissions, 'assignments:create'] }).expect(200);
-    expect(await mine()).toEqual(expect.arrayContaining(['assignments:create']));
-
-    await http.delete('/api/settings/permissions/employee').set(admin).expect(200);
-    expect(await mine()).not.toContain('assignments:create');
   });
 
   it('con dos pasos activos la contraseña sola no basta y cada código sirve una vez', async () => {

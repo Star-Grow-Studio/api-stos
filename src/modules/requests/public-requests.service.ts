@@ -1,3 +1,4 @@
+import { canSql } from '../access-control/groups.sql';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { filter, mergeMap } from 'rxjs';
@@ -155,9 +156,9 @@ export class PublicRequestsService {
   ) {
     try {
       const rows: { id: string }[] = await this.dataSource.query(
-        `SELECT tu.user_id AS id FROM tenant_users tu JOIN roles r ON r.id = tu.role_id
+        `SELECT tu.user_id AS id FROM tenant_users tu
           WHERE tu.tenant_id = $1 AND tu.status = 'active'
-            AND (r.code IN ('tenant_admin', 'team_lead') OR tu.user_id = ANY($2::uuid[]))`,
+            AND (${canSql('tu.id', 'requests:manage')} OR tu.user_id = ANY($2::uuid[]))`,
         [tenantId, responsible.filter(Boolean)],
       );
       const message = {

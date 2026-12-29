@@ -1,3 +1,4 @@
+import { canSql, groupNamesSql } from '../access-control/groups.sql';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
@@ -15,14 +16,12 @@ export interface ProjectMemberView {
 /** Responsables y colaboradores del tenant: quienes solo ven los proyectos asignados. */
 const CANDIDATES = `
   SELECT u.id AS "userId", trim(concat(u.first_name, ' ', u.last_name)) AS name, u.email,
-         r.name AS role, m.user_id IS NOT NULL AS assigned
+         ${groupNamesSql('tu.id')} AS role, m.user_id IS NOT NULL AS assigned
     FROM tenant_users tu
     JOIN users u ON u.id = tu.user_id
-    JOIN roles r ON r.id = tu.role_id
     LEFT JOIN project_members m ON m.user_id = tu.user_id AND m.project_id = $2
    WHERE tu.tenant_id = $1 AND tu.status = 'active'
-     AND NOT EXISTS (SELECT 1 FROM tenant_role_permissions($1, tu.role_id) rp JOIN permissions p ON p.id = rp.permission_id
-                      WHERE p.code = 'projects:read-all')
+     AND NOT ${canSql('tu.id', 'projects:read-all')}
    ORDER BY name, u.email`;
 
 @Injectable()

@@ -70,8 +70,6 @@ const STATUS_LABELS: Record<TaskStatus, string> = {
   completed: 'Completado',
 };
 const DEFAULT_ROLE = 'Colaborador de campo';
-/** Permisos en la empresa de quien se invita desde un proyecto; el cargo del equipo no da permisos. */
-const INVITED_ACCOUNT_ROLE = 'employee';
 const RECENT_ACTIVITY = 20;
 /** Las fotos se suben de una en una: las de una misma tanda cuentan como una sola actividad. */
 const PHOTO_BATCH = '5 minutes';
@@ -120,7 +118,8 @@ export class ProjectWorkService {
     const alreadyInvited = await this.invitations.addProjectToPending(tenantId, dto.email, project);
     const emailSent = alreadyInvited
       ? null
-      : (await this.invitations.invite(tenantId, { email: dto.email, roleCode: INVITED_ACCOUNT_ROLE }, actor, ip, project))
+      : // Entra al grupo que la empresa marcó para estas invitaciones; el cargo del equipo no da permisos.
+        (await this.invitations.invite(tenantId, { email: dto.email }, actor, ip, project))
           .emailSent;
 
     const work = await this.inProject(tenantId, projectId, async (tx) => {

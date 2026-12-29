@@ -1,3 +1,4 @@
+import { canSql } from '../access-control/groups.sql';
 import { Injectable } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { DataSource } from 'typeorm';
@@ -23,10 +24,9 @@ export class WeeklyDigest {
                 count(*) FILTER (WHERE a.status IN ('pending', 'in_progress'))::int AS open,
                 count(*) FILTER (WHERE a.status IN ('pending', 'in_progress') AND a.due_date < ${TODAY_SQL})::int AS overdue
            FROM tenant_users tu
-           JOIN roles r ON r.id = tu.role_id
            JOIN tenants t ON t.id = tu.tenant_id AND t.status = 'active'
            JOIN assignments a ON a.tenant_id = tu.tenant_id
-            AND (r.code IN ('tenant_admin', 'team_lead') OR a.assignee_id = tu.user_id)
+            AND (${canSql('tu.id', 'assignments:read-all')} OR a.assignee_id = tu.user_id)
           WHERE tu.status = 'active'
           GROUP BY tu.tenant_id, tu.user_id`,
       );

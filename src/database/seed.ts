@@ -1,5 +1,6 @@
 import dataSource from './data-source';
 import * as argon2 from 'argon2';
+import { createDefaultGroups } from '../modules/access-control/default-groups';
 
 const DEV_PASSWORD = 'Dev12345!';
 
@@ -114,12 +115,19 @@ async function main() {
          ON CONFLICT (email) DO UPDATE SET first_name = EXCLUDED.first_name RETURNING id`,
         [email, hash, first],
       );
-    const member = async (userId: string, role: string) =>
-      tx.query(
-        `INSERT INTO tenant_users (tenant_id, user_id, role_id) VALUES ($1, $2, $3)
-         ON CONFLICT (tenant_id, user_id) DO UPDATE SET role_id = EXCLUDED.role_id`,
-        [tenantId, userId, await roleId(role)],
+    const groups = await createDefaultGroups(tx, tenantId);
+    const member = async (userId: string, group: string) => {
+      const memberId = await one(
+        `INSERT INTO tenant_users (tenant_id, user_id) VALUES ($1, $2)
+         ON CONFLICT (tenant_id, user_id) DO UPDATE SET updated_at = now() RETURNING id`,
+        [tenantId, userId],
       );
+      await tx.query(`DELETE FROM permission_group_members WHERE tenant_user_id = $1`, [memberId]);
+      await tx.query(
+        `INSERT INTO permission_group_members (group_id, tenant_user_id, tenant_id) VALUES ($1, $2, $3)`,
+        [groups[group], memberId, tenantId],
+      );
+    };
 
     // Admin de plataforma que además es admin del tenant demo (2 contextos)
     const superId = await user('admin@platform.local', 'Super');
