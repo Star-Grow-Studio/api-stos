@@ -80,5 +80,18 @@ describe('Visibilidad por asignación (e2e)', () => {
 
     await http.put(url).set(as(admin)).send({ userIds: [] }).expect(200);
     await http.get(`/api/projects/${assigned.id}`).set(as(token)).expect(404);
+
+    // Entrar al equipo da el acceso, que no se quita desde aquí; salir del equipo lo retira.
+    const team = (members: object[]) =>
+      http.put(`/api/projects/${assigned.id}/team`).set(as(admin)).send({ members }).expect(200);
+    await team([{ userId: me.userId, role: 'Residente de obra' }]);
+    const kept = (await http.put(url).set(as(admin)).send({ userIds: [] }).expect(200)).body;
+    expect(kept.find((c: { email: string }) => c.email === email)).toMatchObject({
+      assigned: true,
+      position: 'Residente de obra',
+    });
+    await http.get(`/api/projects/${assigned.id}`).set(as(token)).expect(200);
+    await team([]);
+    await http.get(`/api/projects/${assigned.id}`).set(as(token)).expect(404);
   });
 });
