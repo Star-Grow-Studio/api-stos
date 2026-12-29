@@ -10,16 +10,19 @@ export interface ProjectMemberView {
   name: string;
   email: string;
   role: string;
+  /** Cargo, si está en el equipo: su acceso viene de ahí y no se quita aquí. */
+  position: string | null;
   assigned: boolean;
 }
 
 /** Responsables y colaboradores del tenant: quienes solo ven los proyectos asignados. */
 const CANDIDATES = `
-  SELECT u.id AS "userId", trim(concat(u.first_name, ' ', u.last_name)) AS name, u.email,
+  SELECT t.role AS position, u.id AS "userId", trim(concat(u.first_name, ' ', u.last_name)) AS name, u.email,
          ${groupNamesSql('tu.id')} AS role, m.user_id IS NOT NULL AS assigned
     FROM tenant_users tu
     JOIN users u ON u.id = tu.user_id
     LEFT JOIN project_members m ON m.user_id = tu.user_id AND m.project_id = $2
+    LEFT JOIN project_team t ON t.user_id = tu.user_id AND t.project_id = $2 AND t.active
    WHERE tu.tenant_id = $1 AND tu.status = 'active'
      AND NOT ${canSql('tu.id', 'projects:read-all')}
    ORDER BY name, u.email`;
@@ -39,7 +42,7 @@ export class ProjectMembersService {
     return this.dataSource.query(CANDIDATES, [tenantId, projectId]);
   }
 
-  /** Reemplaza las asignaciones del proyecto. */
+  /** Reemplaza los accesos del proyecto. Los del equipo se conservan siempre. */
   set(tenantId: string, projectId: string, userIds: string[], actor: AuthUser, ip: string | null) {
     return this.dataSource.transaction(async (tx: EntityManager) => {
       if (!(await this.projects.lockById(tx, tenantId, projectId))) {
@@ -50,7 +53,9 @@ export class ProjectMembersService {
       if (userIds.some((id) => !allowed.has(id))) {
         throw new BadRequestException('Alguno de los usuarios no se puede asignar en esta empresa');
       }
-      await tx.query(`DELETE FROM project_members WHERE project_id = $1 AND NOT (user_id = ANY($2::uuid[]))`, [
+      await tx.query(`DELETE FROM project_members WHERE project_id = $1 AND NOT (user_id = ANY($2::uuid[]))
+           AND NOT EXISTS (SELECT 1 FROM project_team t
+                            WHERE t.project_id = $1 AND t.user_id = project_members.user_id AND t.active)`, [
         projectId,
         userIds,
       ]);

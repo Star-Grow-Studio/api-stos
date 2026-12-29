@@ -169,6 +169,12 @@ export class ProjectWorkService {
         `UPDATE project_team SET active = false WHERE project_id = $1 AND active AND NOT (id = ANY($2::uuid[]))`,
         [projectId, [...kept]],
       );
+      // Quien sale del equipo pierde el acceso que le daba. Si tiene asignaciones, lo sigue viendo por ellas.
+      await tx.query(
+        `DELETE FROM project_members m USING project_team t
+          WHERE t.project_id = $1 AND t.id = ANY($2::uuid[]) AND m.project_id = $1 AND m.user_id = t.user_id`,
+        [projectId, before.filter((b) => !kept.has(b.id)).map((b) => b.id)],
+      );
 
       const after = await this.team(tx, projectId);
       const added = after.filter((m) => !before.some((b) => b.id === m.id));
@@ -535,6 +541,14 @@ export class ProjectWorkService {
         throw new NotFoundException('Proyecto no encontrado');
       }
       await work(tx);
+      // Quien está en el equipo puede ver el proyecto, haya entrado desde el equipo o por una actividad.
+      await tx.query(
+        `INSERT INTO project_members (project_id, user_id, tenant_id)
+         SELECT project_id, user_id, tenant_id FROM project_team
+          WHERE project_id = $1 AND active AND user_id IS NOT NULL
+         ON CONFLICT (project_id, user_id) DO NOTHING`,
+        [projectId],
+      );
       return this.read(tx, projectId);
     });
   }

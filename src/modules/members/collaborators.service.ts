@@ -56,12 +56,18 @@ export class CollaboratorsService {
         [userId, dto.phone ?? null, dto.jobTitle ?? null, dto.specialty ?? null],
       );
       if (dto.projectIds) {
-        await tx.query(`DELETE FROM project_members WHERE tenant_id = $1 AND user_id = $2`, [tenantId, userId]);
+        await tx.query(
+          `DELETE FROM project_members m WHERE m.tenant_id = $1 AND m.user_id = $2
+              AND NOT EXISTS (SELECT 1 FROM project_team t
+                               WHERE t.project_id = m.project_id AND t.user_id = m.user_id AND t.active)`,
+          [tenantId, userId],
+        );
         // Solo proyectos vigentes de la misma empresa; lo demás se ignora.
         await tx.query(
           `INSERT INTO project_members (project_id, user_id, tenant_id)
            SELECT id, $2, tenant_id FROM projects
-            WHERE tenant_id = $1 AND id = ANY($3::uuid[]) AND archived_at IS NULL`,
+            WHERE tenant_id = $1 AND id = ANY($3::uuid[]) AND archived_at IS NULL
+           ON CONFLICT (project_id, user_id) DO NOTHING`,
           [tenantId, userId, dto.projectIds],
         );
       }
