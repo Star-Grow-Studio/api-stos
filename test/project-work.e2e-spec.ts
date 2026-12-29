@@ -77,6 +77,14 @@ describe('Project work (e2e)', () => {
     expect(updated.activities[0].title).toContain('Admin Demo');
   });
 
+  it('los cargos son de cada proyecto', async () => {
+    const { body: roles } = await http.post(path('roles')).set(as(admin)).send({ name: 'Paisajismo' }).expect(201);
+    const created = roles.find((r: { name: string }) => r.name === 'Paisajismo');
+    expect(created).toMatchObject({ active: true, people: 0 });
+    await http.post(path('roles')).set(as(admin)).send({ name: 'paisajismo' }).expect(409);
+    await http.delete(path(`roles/${created.id}`)).set(as(admin)).expect(200);
+  });
+
   it('un invitado queda pendiente, sin entrar al equipo, y se puede retirar', async () => {
     const { body: work } = await http
       .post(path('team/invitations'))

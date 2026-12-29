@@ -17,8 +17,9 @@ export class CleanupService {
       `DELETE FROM refresh_tokens
         WHERE expires_at < now() - interval '30 days' OR revoked_at < now() - interval '30 days'`,
     );
+    // Un año: es lo que alcanza a consultar la pantalla de Invitaciones.
     await this.dataSource.query(
-      `DELETE FROM invitations WHERE COALESCE(accepted_at, revoked_at, expires_at) < now() - interval '90 days'`,
+      `DELETE FROM invitations WHERE COALESCE(accepted_at, revoked_at, expires_at) < now() - interval '1 year'`,
     );
     this.logger.log('Limpieza de OTP y sesiones antiguas completada');
   }

@@ -3,6 +3,7 @@ import {
   IsEnum,
   IsIn,
   IsInt,
+  IsOptional,
   IsString,
   IsUrl,
   Max,
@@ -46,6 +47,8 @@ class EnvironmentVariables {
   @IsString() @MinLength(32) OTP_SECRET!: string;
   @IsInt() @Min(1) @Max(60) OTP_TTL_MINUTES: number = 10;
   @IsUrl({ require_tld: false }) APP_URL: string = 'http://localhost:4200';
+  /** URL pública de esta API. Sin ella no se detecta la apertura de los correos. */
+  @IsOptional() @IsUrl({ require_tld: false }) API_URL?: string;
   @IsInt() @Min(1) @Max(30) INVITATION_TTL_DAYS: number = 7;
 
   // Archivos: `s3` está reservado para producción (aún sin implementar).

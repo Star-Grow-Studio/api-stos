@@ -100,7 +100,7 @@ export class ProjectWorkService {
     return canManage ? work : { ...work, invitations: [] };
   }
 
-  /** Mismo correo de invitación que en Colaboradores. Si ya tenía una pendiente, solo se le suma el proyecto. */
+  /** Mismo correo de invitación que en Usuarios y permisos. Si ya tenía una pendiente, solo se le suma el proyecto. */
   async invite(tenantId: string, projectId: string, dto: InviteToTeamDto, actor: AuthUser, ip: string | null) {
     const [member] = await this.dataSource.query(
       `SELECT COALESCE(NULLIF(trim(concat(u.first_name, ' ', u.last_name)), ''), u.email) AS name, tu.status
@@ -112,7 +112,7 @@ export class ProjectWorkService {
         message:
           member.status === 'active'
             ? `${member.name} ya tiene cuenta en la empresa: búscala en la lista y asígnala`
-            : `${member.name} ya tiene cuenta en la empresa, pero está inactiva: reactívala en Colaboradores`,
+            : `${member.name} ya tiene cuenta en la empresa, pero está inactiva: reactívala en Usuarios y permisos`,
         code: 'ALREADY_MEMBER',
       });
     }
@@ -182,7 +182,7 @@ export class ProjectWorkService {
         this.record(tx, tenantId, projectId, actor, 'assignment', title, names(members));
       if (added.length) await record(`${who} incorporó ${people(added.length)} al equipo`, added);
       if (removed.length) await record(`${who} retiró ${people(removed.length)} del equipo`, removed);
-      if (changed.length) await record(`${who} cambió el rol de ${people(changed.length)}`, changed);
+      if (changed.length) await record(`${who} cambió el cargo de ${people(changed.length)}`, changed);
       await this.log(tx, 'project.team_updated', tenantId, projectId, actor, ip, {
         added: added.map((m) => m.name),
         removed: removed.map((m) => m.name),

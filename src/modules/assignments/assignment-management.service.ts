@@ -31,7 +31,7 @@ export class AssignmentManagementService {
     await this.whileOpen(id, async () => undefined);
     const reassigned = dto.assigneeId !== before.assigneeId;
     const [assignee] = reassigned ? await this.assignments.assignees(tenantOf(user), dto.assigneeId) : [];
-    if (reassigned && !assignee) throw new BadRequestException('Elige un colaborador activo de la empresa');
+    if (reassigned && !assignee) throw new BadRequestException('Elige un usuario activo de la empresa');
     if (dto.dueDate !== before.dueDate && dto.dueDate < today()) {
       throw new BadRequestException('La nueva fecha límite no puede estar en el pasado');
     }

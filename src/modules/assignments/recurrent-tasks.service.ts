@@ -232,7 +232,7 @@ export class RecurrentTasksService {
   private async validate(user: AuthUser, dto: RecurrentTaskDto): Promise<void> {
     const tenantId = tenantOf(user);
     if (!(await this.assignments.assignees(tenantId, dto.assigneeId)).length) {
-      throw new BadRequestException('Elige un colaborador activo de la empresa');
+      throw new BadRequestException('Elige un usuario activo de la empresa');
     }
     const [project] = await this.dataSource.query(
       `SELECT latitude FROM projects WHERE id = $1 AND tenant_id = $2 AND archived_at IS NULL`,

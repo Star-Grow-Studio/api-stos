@@ -25,7 +25,7 @@ export const ROLES = [
     code: 'team_lead',
     name: 'Líder de equipo',
     scope: 'tenant',
-    description: 'Gestiona colaboradores, proyectos y asignaciones operativas',
+    description: 'Gestiona usuarios, proyectos y asignaciones operativas',
     permissions: [
       'users:read',
       'users:create',
@@ -52,7 +52,7 @@ export const ROLES = [
   },
   {
     code: 'employee',
-    name: 'Colaborador',
+    name: 'Usuario',
     scope: 'tenant',
     description: 'Ejecuta asignaciones y reporta evidencias en campo',
     permissions: [

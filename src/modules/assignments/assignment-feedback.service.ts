@@ -120,7 +120,7 @@ export class AssignmentFeedbackService {
     const assignment = await this.assignments.get(user, assignmentId);
     const isAssignee = assignment.assigneeId === user.userId;
     if (!isAssignee && !(await this.access.getAccess(user))?.permissions.includes('assignments:create')) {
-      throw new ForbiddenException('Solo el colaborador asignado o un administrador pueden publicar');
+      throw new ForbiddenException('Solo el usuario asignado o un administrador pueden publicar');
     }
 
     const action = entry.parentId ? 'assignment.feedback_replied' : 'assignment.feedback_posted';

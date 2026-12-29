@@ -18,6 +18,10 @@ const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 const invalid = () =>
   new BadRequestException({ message: 'Invitación inválida o vencida', code: 'INVALID_INVITATION' });
 
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+/** Las más recientes; la pantalla avisa si hay más. */
+const TRACKING_LIMIT = 500;
+
 /** Proyecto al que se incorporará la persona cuando acepte, y su cargo en el equipo. */
 export interface InvitationProject { id: string; role: string }
 
@@ -31,6 +35,7 @@ export class InvitationsService {
   private readonly logger = new Logger(InvitationsService.name);
   private readonly ttlDays: number;
   private readonly appUrl: string;
+  private readonly apiUrl: string | null;
 
   constructor(
     private readonly dataSource: DataSource,
@@ -41,6 +46,12 @@ export class InvitationsService {
   ) {
     this.ttlDays = config.getOrThrow<number>('INVITATION_TTL_DAYS');
     this.appUrl = config.getOrThrow<string>('APP_URL').replace(/\/+$/, '');
+    // Render publica la suya en RENDER_EXTERNAL_URL.
+    const apiUrl =
+      config.get<string>('API_URL') ||
+      config.get<string>('RENDER_EXTERNAL_URL') ||
+      (config.get('NODE_ENV') === 'production' ? null : `http://localhost:${config.get('PORT')}`);
+    this.apiUrl = apiUrl?.replace(/\/+$/, '').replace(/\/api$/, '') ?? null;
   }
 
   // ---------- núcleo (lo usan también el alta de tenants y el panel de plataforma) ----------
@@ -106,11 +117,19 @@ export class InvitationsService {
     return { id: row.id as string, token, expiresAt: row.expiresAt as Date, email };
   }
 
-  /** Envía el correo. Nunca lanza: si falla, la invitación existe y se puede reenviar. */
+  /** Envía el correo y anota el resultado. Nunca lanza: si falla, la invitación existe y se puede reenviar. */
   async deliver(invitationId: string, token: string): Promise<boolean> {
+    const sent = await this.sendMail(invitationId, token);
+    await this.dataSource
+      .query(`INSERT INTO invitation_events (invitation_id, type) VALUES ($1, $2)`, [invitationId, sent ? 'sent' : 'failed'])
+      .catch((e) => this.logger.warn(`No se anotó el envío de ${invitationId}: ${e instanceof Error ? e.message : e}`));
+    return sent;
+  }
+
+  private async sendMail(invitationId: string, token: string): Promise<boolean> {
     try {
       const [d] = await this.dataSource.query(
-        `SELECT i.email, t.name AS "tenantName", r.name AS "roleName",
+        `SELECT i.email, i.track_id AS "trackId", t.name AS "tenantName", r.name AS "roleName",
                 COALESCE(NULLIF(trim(u.first_name || ' ' || u.last_name), ''), 'Un administrador') AS "inviterName"
            FROM invitations i
            JOIN tenants t ON t.id = i.tenant_id
@@ -124,6 +143,7 @@ export class InvitationsService {
         tenantName: d.tenantName, inviterName: d.inviterName, roleName: d.roleName,
         link: `${this.appUrl}/accept-invitation#token=${token}`, // el token va en el fragmento
         ttlDays: this.ttlDays,
+        openPixelUrl: this.apiUrl ? `${this.apiUrl}/api/auth/invitations/open/${d.trackId}.gif` : undefined,
       });
       return true;
     } catch (e) {
@@ -193,6 +213,63 @@ export class InvitationsService {
     );
   }
 
+  /** Todas, con lo que se sabe de cada una: envío, apertura, visita al enlace y aceptación. */
+  async tracking(tenantId: string) {
+    const [{ total }] = await this.dataSource.query(
+      `SELECT count(*)::int AS total FROM invitations WHERE tenant_id = $1`, [tenantId],
+    );
+    const items = await this.dataSource.query(
+      `SELECT i.id, i.email, i.created_at AS "createdAt", i.expires_at AS "expiresAt",
+              i.last_sent_at AS "lastSentAt", i.accepted_at AS "acceptedAt", i.revoked_at AS "revokedAt",
+              r.name AS "roleName",
+              COALESCE(NULLIF(trim(concat(u.first_name, ' ', u.last_name)), ''), u.email) AS "invitedBy",
+              NULLIF(trim(concat(a.first_name, ' ', a.last_name)), '') AS "acceptedBy",
+              e.sends, e.opened AS "openedAt", e.visited AS "visitedAt",
+              CASE WHEN i.accepted_at IS NOT NULL THEN 'accepted'
+                   WHEN i.revoked_at IS NOT NULL THEN 'revoked'
+                   WHEN i.expires_at <= now() THEN 'expired'
+                   WHEN e.visited IS NOT NULL THEN 'visited'
+                   WHEN e.opened IS NOT NULL THEN 'opened'
+                   WHEN e.last_delivery = 'failed' THEN 'failed'
+                   ELSE 'sent' END AS status,
+              COALESCE((SELECT json_agg(json_build_object('id', p.id, 'name', p.name, 'position', pi.role) ORDER BY p.name)
+                          FROM project_invitations pi JOIN projects p ON p.id = pi.project_id
+                         WHERE pi.invitation_id = i.id), '[]') AS projects
+         FROM invitations i
+         JOIN roles r ON r.id = i.role_id
+         LEFT JOIN users u ON u.id = i.invited_by
+         LEFT JOIN users a ON a.id = i.accepted_by
+         LEFT JOIN LATERAL (
+           SELECT count(*) FILTER (WHERE type = 'sent')::int AS sends,
+                  min(created_at) FILTER (WHERE type = 'opened') AS opened,
+                  min(created_at) FILTER (WHERE type = 'visited') AS visited,
+                  (array_agg(type ORDER BY created_at DESC) FILTER (WHERE type IN ('sent', 'failed')))[1] AS last_delivery
+             FROM invitation_events WHERE invitation_id = i.id
+         ) e ON true
+        WHERE i.tenant_id = $1
+        ORDER BY i.created_at DESC
+        LIMIT ${TRACKING_LIMIT}`,
+      [tenantId],
+    );
+    return { items, total };
+  }
+
+  async recordOpened(trackId: string): Promise<void> {
+    if (UUID.test(trackId)) await this.recordOnce('opened', 'i.track_id = $1', trackId);
+  }
+
+  /** Una vez por envío y solo mientras está pendiente: recargar no suma. */
+  private async recordOnce(type: 'opened' | 'visited', match: 'i.track_id = $1' | 'i.id = $1', value: string) {
+    await this.dataSource.query(
+      `INSERT INTO invitation_events (invitation_id, type)
+       SELECT i.id, $2::varchar FROM invitations i
+        WHERE ${match} AND i.accepted_at IS NULL AND i.revoked_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM invitation_events e
+                           WHERE e.invitation_id = i.id AND e.type = $2::varchar AND e.created_at >= i.last_sent_at)`,
+      [value, type],
+    );
+  }
+
   async resend(tenantId: string, id: string, actor: AuthUser, ip: string | null) {
     const out = await this.dataSource.transaction(async (tx) => {
       const actorRoleId = await this.policy.requireActorRole(tx, tenantId, actor.userId);
@@ -232,6 +309,38 @@ export class InvitationsService {
 
     const emailSent = await this.deliver(id, out.token);
     return { id, expiresAt: out.expiresAt, emailSent };
+  }
+
+  /** Vuelve a invitar a quien se le anuló: crea otra con el mismo rol y los mismos proyectos. */
+  async inviteAgain(tenantId: string, id: string, actor: AuthUser, ip: string | null) {
+    const inv = await this.dataSource.transaction(async (tx) => {
+      const actorRoleId = await this.policy.requireActorRole(tx, tenantId, actor.userId);
+      const [old] = await tx.query(
+        `SELECT email, role_id AS "roleId" FROM invitations
+          WHERE id = $1 AND tenant_id = $2 AND accepted_at IS NULL AND revoked_at IS NOT NULL`,
+        [id, tenantId],
+      );
+      if (!old) throw new NotFoundException('Invitación no encontrada');
+      await this.policy.assertCanAssign(tx, tenantId, actorRoleId, old.roleId);
+
+      const created = await this.create(tx, { tenantId, email: old.email, roleId: old.roleId, invitedBy: actor.userId });
+      await tx.query(
+        `INSERT INTO project_invitations (invitation_id, project_id, role, from_project)
+         SELECT $1::uuid, pi.project_id, pi.role, pi.from_project
+           FROM project_invitations pi JOIN projects p ON p.id = pi.project_id
+          WHERE pi.invitation_id = $2 AND p.archived_at IS NULL
+         ON CONFLICT DO NOTHING`,
+        [created.id, id],
+      );
+      await this.audit.log({
+        action: 'invitation.created', actorId: actor.userId, tenantId,
+        entityType: 'invitation', entityId: created.id, ip, metadata: { email: created.email, again: id },
+      }, tx);
+      return created;
+    });
+
+    const emailSent = await this.deliver(inv.id, inv.token);
+    return { id: inv.id, expiresAt: inv.expiresAt, emailSent };
   }
 
   async revoke(tenantId: string, id: string, actor: AuthUser, ip: string | null) {
@@ -280,6 +389,7 @@ export class InvitationsService {
   async preview(token: string) {
     const inv = await this.findPending(this.dataSource, token);
     if (!inv) throw invalid();
+    await this.recordOnce('visited', 'i.id = $1', inv.id);
     return {
       email: inv.email, tenantName: inv.tenantName, roleName: inv.roleName,
       userExists: inv.userExists, expiresAt: inv.expiresAt,
