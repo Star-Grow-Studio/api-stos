@@ -7,6 +7,7 @@ import { tenantOf } from '../../common/auth/tenant-of';
 import { AccessService } from '../access-control/access.service';
 import { today, TIME_ZONE, TODAY_SQL } from '../assignments/today';
 import type { DashboardQueryDto } from './dto';
+import { canExecuteSql } from '../assignments/assignable';
 
 /** Fecha local de un instante, para comparar con los días que elige el usuario. */
 const localDay = (column: string) => `(${column} AT TIME ZONE '${TIME_ZONE}')::date`;
@@ -435,8 +436,7 @@ export class DashboardService {
         ? this.dataSource.query(
             `SELECT u.id, trim(concat(u.first_name, ' ', u.last_name)) AS label FROM tenant_users tu
                JOIN users u ON u.id = tu.user_id AND u.status = 'active'
-               JOIN roles r ON r.id = tu.role_id AND r.code = 'employee'
-              WHERE tu.tenant_id = $1 AND tu.status = 'active' ORDER BY label`,
+              WHERE tu.tenant_id = $1 AND tu.status = 'active' AND ${canExecuteSql('tu')} ORDER BY label`,
             [scope.tenantId],
           )
         : [],

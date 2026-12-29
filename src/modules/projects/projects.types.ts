@@ -15,6 +15,8 @@ export interface ProjectView {
   description: string | null;
   createdAt: Date;
   updatedAt: Date;
+  /** Tareas del proyecto (no incluye asignaciones). */
+  tasksTotal: number;
 }
 
 /** Campos de negocio editables (lo que se audita al cambiar). */

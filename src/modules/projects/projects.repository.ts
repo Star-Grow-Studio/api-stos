@@ -38,7 +38,8 @@ const FIELD_COLUMNS: Record<keyof ProjectFields, string> = {
 const VIEW_COLUMNS = `p.id, p.code, p.name, p.client, p.owner, p.owner_email AS "ownerEmail", p.status, p.progress,
   to_char(p.start_date, 'YYYY-MM-DD') AS "startDate",
   to_char(p.end_date, 'YYYY-MM-DD') AS "endDate",
-  p.description, p.created_at AS "createdAt", p.updated_at AS "updatedAt"`;
+  p.description, p.created_at AS "createdAt", p.updated_at AS "updatedAt",
+  (SELECT count(*)::int FROM project_tasks t WHERE t.project_id = p.id) AS "tasksTotal"`;
 
 type Db = DataSource | EntityManager;
 

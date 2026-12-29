@@ -4,6 +4,7 @@ import { DataSource, EntityManager } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
 import { tenantOf } from '../../common/auth/tenant-of';
 import { AuditService } from '../audit/audit.service';
+import { canExecuteSql } from './assignable';
 import { AssignmentsService, type AssignmentView } from './assignments.service';
 import type { RecurrentTaskDto } from './dto';
 import { TIME_ZONE, TODAY_SQL, today } from './today';
@@ -33,8 +34,8 @@ const READY = `
   p.archived_at IS NULL AND p.latitude IS NOT NULL AND EXISTS (
     SELECT 1 FROM tenant_users tu
       JOIN users m ON m.id = tu.user_id AND m.status = 'active'
-      JOIN roles ro ON ro.id = tu.role_id AND ro.code = 'employee'
-     WHERE tu.tenant_id = r.tenant_id AND tu.user_id = r.assignee_id AND tu.status = 'active')`;
+     WHERE tu.tenant_id = r.tenant_id AND tu.user_id = r.assignee_id AND tu.status = 'active'
+       AND ${canExecuteSql('tu')})`;
 
 const SELECT = `
   SELECT r.id, r.project_id AS "projectId", p.name AS "projectName", r.area_id AS "areaId", a.name AS "areaName",

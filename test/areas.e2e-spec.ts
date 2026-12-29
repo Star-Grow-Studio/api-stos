@@ -50,8 +50,9 @@ describe('Areas (e2e)', () => {
   afterAll(async () => {
     const dir = process.env.FILES_LOCAL_DIR ?? 'storage';
     const ids = [projectId, secondProjectId];
-    const stored = await db.query(`SELECT storage_key FROM files WHERE entity_id = ANY($1)`, [ids]);
-    await db.query(`DELETE FROM files WHERE entity_id = ANY($1)`, [ids]);
+    const owned = `entity_id = ANY($1) OR entity_id IN (SELECT id FROM areas WHERE project_id = ANY($1))`;
+    const stored = await db.query(`SELECT storage_key FROM files WHERE ${owned}`, [ids]);
+    await db.query(`DELETE FROM files WHERE ${owned}`, [ids]);
     await Promise.all(stored.map((r: { storage_key: string }) => rm(join(dir, r.storage_key), { force: true })));
     await db.query(`DELETE FROM projects WHERE id = ANY($1)`, [ids]);
     await app.close();
@@ -86,6 +87,38 @@ describe('Areas (e2e)', () => {
     expect(edited.body).toMatchObject({ name: 'Torre A', description: null });
     await http.patch(`${areas()}/${area.id}`).set(as(admin)).send({ name: null }).expect(400);
     await http.patch(`${areas(secondProjectId)}/${area.id}`).set(as(admin)).send({ name: 'x' }).expect(404);
+  });
+
+  it('pone, cambia y quita la imagen del área', async () => {
+    const area = (await create({ name: 'Con imagen' }).expect(201)).body;
+    expect(area.imageUrl).toBeNull();
+    const image = `${areas()}/${area.id}/image`;
+    const put = (token = admin) => http.put(image).set(as(token)).attach('file', PNG, 'a.png');
+    const inDb = async () => (await db.query(`SELECT id FROM files WHERE entity_id = $1`, [area.id])).length;
+
+    const first = (await put().expect(200)).body.imageUrl as string;
+    await http.get(`/api/${first}`).expect(200).expect('Content-Type', /image\/png/);
+    const second = (await put().expect(200)).body.imageUrl as string;
+    expect(second.split('?')[0]).not.toBe(first.split('?')[0]);
+    await http.get(`/api/${first}`).expect(404);
+    expect(await inDb()).toBe(1);
+
+    // No es una foto de la galería, y editar el área no la pierde.
+    const edited = (await http.patch(`${areas()}/${area.id}`).set(as(admin)).send({ name: 'Otra' }).expect(200)).body;
+    expect(edited).toMatchObject({ photosCount: 0, imageUrl: expect.any(String) });
+
+    await put(employee).expect(403);
+    await http.put(image).set(as(admin)).expect(400);
+    await http.put(image).set(as(admin)).attach('file', Buffer.from('texto'), 'a.png').expect(415);
+    await http.put(`${areas(secondProjectId)}/${area.id}/image`).set(as(admin)).attach('file', PNG, 'a.png').expect(404);
+    expect(await inDb()).toBe(1);
+
+    expect((await http.delete(image).set(as(admin)).expect(200)).body.imageUrl).toBeNull();
+    expect(await inDb()).toBe(0);
+
+    await put().expect(200);
+    await http.delete(`${areas()}/${area.id}`).set(as(admin)).expect(204);
+    expect(await inDb()).toBe(0);
   });
 
   it('asocia fotos a un área y las conserva al eliminarla', async () => {

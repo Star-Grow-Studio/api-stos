@@ -18,6 +18,9 @@ const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 const invalid = () =>
   new BadRequestException({ message: 'Invitación inválida o vencida', code: 'INVALID_INVITATION' });
 
+/** Proyecto al que se incorporará la persona cuando acepte, y su cargo en el equipo. */
+export interface InvitationProject { id: string; role: string }
+
 interface PendingInvitation {
   id: string; tenantId: string; email: string; roleId: string;
   tenantName: string; roleName: string; userExists: boolean; expiresAt: Date;
@@ -92,6 +95,14 @@ export class InvitationsService {
        RETURNING id, expires_at AS "expiresAt"`,
       [input.tenantId, email, input.roleId, sha256(token), input.invitedBy, this.ttlDays],
     );
+    // La que se acaba de reemplazar podía traer proyectos: pasan a la nueva. now() es el de esta transacción.
+    await tx.query(
+      `INSERT INTO project_invitations (invitation_id, project_id, role, from_project)
+       SELECT DISTINCT ON (pi.project_id) $1::uuid, pi.project_id, pi.role, false
+         FROM project_invitations pi JOIN invitations i ON i.id = pi.invitation_id
+        WHERE i.tenant_id = $2 AND i.email = $3 AND i.accepted_at IS NULL AND i.revoked_at = now()`,
+      [row.id, input.tenantId, email],
+    );
     return { id: row.id as string, token, expiresAt: row.expiresAt as Date, email };
   }
 
@@ -123,23 +134,47 @@ export class InvitationsService {
 
   // ---------- panel del tenant ----------
 
-  async invite(tenantId: string, dto: InviteUserDto, actor: AuthUser, ip: string | null) {
+  async invite(
+    tenantId: string, dto: InviteUserDto, actor: AuthUser, ip: string | null, project?: InvitationProject,
+  ) {
     const inv = await this.dataSource.transaction(async (tx) => {
+      // El proyecto se bloquea antes que el tenant, como en la aceptación: así no se cruzan.
+      if (project) await this.lockProject(tx, tenantId, project.id);
       const actorRoleId = await this.policy.requireActorRole(tx, tenantId, actor.userId);
       const role = await this.policy.findTenantRole(tx, dto.roleCode);
       await this.policy.assertCanAssign(tx, tenantId, actorRoleId, role.id);
 
       const created = await this.create(tx, { tenantId, email: dto.email, roleId: role.id, invitedBy: actor.userId });
+      if (project) await this.linkProject(tx, created.id, project, true);
       await this.audit.log({
         action: 'invitation.created', actorId: actor.userId, tenantId,
         entityType: 'invitation', entityId: created.id, ip,
-        metadata: { email: created.email, roleCode: role.code },
+        metadata: { email: created.email, roleCode: role.code, ...(project && { projectId: project.id }) },
       }, tx);
       return created;
     });
 
     const emailSent = await this.deliver(inv.id, inv.token);
     return { id: inv.id, email: inv.email, expiresAt: inv.expiresAt, emailSent };
+  }
+
+  /**
+   * Suma el proyecto a la invitación vigente de ese correo, sin enviar otra.
+   * Devuelve `false` si no hay ninguna.
+   */
+  addProjectToPending(tenantId: string, email: string, project: InvitationProject): Promise<boolean> {
+    return this.dataSource.transaction(async (tx) => {
+      await this.lockProject(tx, tenantId, project.id);
+      const [pending] = await tx.query(
+        `SELECT id FROM invitations
+          WHERE tenant_id = $1 AND email = $2 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > now()
+          FOR UPDATE`,
+        [tenantId, email],
+      );
+      if (!pending) return false;
+      await this.linkProject(tx, pending.id, project, false);
+      return true;
+    });
   }
 
   list(tenantId: string) {
@@ -263,6 +298,7 @@ export class InvitationsService {
 
     try {
       return await this.dataSource.transaction(async (tx) => {
+        await this.lockInvitedProjects(tx, pre.id);
         await this.policy.lockActiveTenant(tx, pre.tenantId);
         const inv = await this.findPending(tx, p.token, true);
         if (!inv) throw invalid();
@@ -294,6 +330,7 @@ export class InvitationsService {
     }
 
     return this.dataSource.transaction(async (tx) => {
+      await this.lockInvitedProjects(tx, pre.id);
       await this.policy.lockActiveTenant(tx, pre.tenantId);
       const inv = await this.findPending(tx, token, true);
       if (!inv) throw invalid();
@@ -332,10 +369,63 @@ export class InvitationsService {
       [inv.tenantId, userId, inv.roleId],
     );
     await tx.query(`UPDATE invitations SET accepted_at = now(), accepted_by = $2 WHERE id = $1`, [inv.id, userId]);
+    await this.joinProjects(tx, inv, userId);
     await this.audit.log({
       action: 'invitation.accepted', actorId: userId, tenantId: inv.tenantId,
       entityType: 'invitation', entityId: inv.id, ip,
     }, tx);
+  }
+
+  /** Al aceptar entra al equipo de cada proyecto, puede verlo y queda anotado en su actividad. */
+  private async joinProjects(tx: EntityManager, inv: PendingInvitation, userId: string) {
+    const joined = `
+      FROM project_invitations pi
+      JOIN projects p ON p.id = pi.project_id AND p.archived_at IS NULL
+      JOIN users u ON u.id = $2
+     WHERE pi.invitation_id = $1`;
+    const name = `left(COALESCE(NULLIF(trim(concat(u.first_name, ' ', u.last_name)), ''), u.email), 160)`;
+    await tx.query(
+      `INSERT INTO project_team (tenant_id, project_id, user_id, name, role, created_at)
+       SELECT p.tenant_id, p.id, u.id, ${name}, pi.role, clock_timestamp() ${joined}
+       ON CONFLICT (project_id, user_id) WHERE user_id IS NOT NULL
+       DO UPDATE SET role = EXCLUDED.role, active = true`,
+      [inv.id, userId],
+    );
+    await tx.query(
+      `INSERT INTO project_members (project_id, user_id, tenant_id)
+       SELECT p.id, u.id, p.tenant_id ${joined} ON CONFLICT (project_id, user_id) DO NOTHING`,
+      [inv.id, userId],
+    );
+    await tx.query(
+      `INSERT INTO project_activity (tenant_id, project_id, actor_id, type, title, detail)
+       SELECT p.tenant_id, p.id, u.id, 'assignment',
+              ${name} || ' aceptó la invitación y se unió al equipo', pi.role ${joined}`,
+      [inv.id, userId],
+    );
+  }
+
+  private async linkProject(tx: EntityManager, invitationId: string, project: InvitationProject, fromProject: boolean) {
+    await tx.query(
+      `INSERT INTO project_invitations (invitation_id, project_id, role, from_project) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (invitation_id, project_id) DO UPDATE SET role = EXCLUDED.role`,
+      [invitationId, project.id, project.role, fromProject],
+    );
+  }
+
+  private async lockProject(tx: EntityManager, tenantId: string, projectId: string) {
+    const [project] = await tx.query(
+      `SELECT id FROM projects WHERE id = $1 AND tenant_id = $2 AND archived_at IS NULL FOR SHARE`,
+      [projectId, tenantId],
+    );
+    if (!project) throw new NotFoundException('Proyecto no encontrado');
+  }
+
+  private async lockInvitedProjects(tx: EntityManager, invitationId: string) {
+    await tx.query(
+      `SELECT p.id FROM projects p JOIN project_invitations pi ON pi.project_id = p.id
+        WHERE pi.invitation_id = $1 ORDER BY p.id FOR SHARE OF p`,
+      [invitationId],
+    );
   }
 
   private accountExists() {

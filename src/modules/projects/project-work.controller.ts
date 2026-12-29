@@ -1,0 +1,151 @@
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Put } from '@nestjs/common';
+import type { AuthUser } from '../../common/auth/auth-user';
+import { CurrentUser } from '../../common/auth/decorators';
+import { tenantOf } from '../../common/auth/tenant-of';
+import { Throttle } from '@nestjs/throttler';
+import { ClientIp } from '../../common/http/client-ip.decorator';
+import { RequirePermissions } from '../access-control/decorators';
+import {
+  CreateProjectRoleDto,
+  CreateTasksDto,
+  ImportWorkDto,
+  InviteToTeamDto,
+  SetTeamDto,
+  UpdateProjectRoleDto,
+  UpdateTaskDto,
+} from './dto/project-work.dto';
+import { ProjectAccessService } from './project-access.service';
+import { ProjectRolesService } from './project-roles.service';
+import { ProjectWorkService } from './project-work.service';
+
+/** Equipo, tareas y actividad. Cada cambio responde con el estado completo. */
+@Controller('projects/:projectId')
+export class ProjectWorkController {
+  constructor(
+    private readonly work: ProjectWorkService,
+    private readonly access: ProjectAccessService,
+  ) {}
+
+  @Get('work')
+  @RequirePermissions('projects:read')
+  async get(@Param('projectId', ParseUUIDPipe) projectId: string, @CurrentUser() user: AuthUser) {
+    const canManage = await this.access.assertVisible(user, projectId);
+    return this.work.get(tenantOf(user), projectId, canManage);
+  }
+
+  /** Traslada lo que quedó en un navegador. Solo tiene efecto en un proyecto que nunca tuvo equipo ni tareas. */
+  @Post('work/import')
+  @RequirePermissions('projects:update')
+  async importWork(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Body() dto: ImportWorkDto,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    await this.access.assertManageable(user, projectId);
+    return this.work.importWork(tenantOf(user), projectId, dto, user, ip);
+  }
+
+  @Put('team')
+  @RequirePermissions('projects:update')
+  async setTeam(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Body() dto: SetTeamDto,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    await this.access.assertManageable(user, projectId);
+    return this.work.setTeam(tenantOf(user), projectId, dto.members, user, ip);
+  }
+
+  @Post('team/invitations')
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @RequirePermissions('projects:update', 'users:create')
+  async invite(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Body() dto: InviteToTeamDto,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    await this.access.assertManageable(user, projectId);
+    return this.work.invite(tenantOf(user), projectId, dto, user, ip);
+  }
+
+  @Delete('team/invitations/:invitationId')
+  @RequirePermissions('projects:update', 'users:create')
+  async removeInvitation(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Param('invitationId', ParseUUIDPipe) invitationId: string,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    await this.access.assertManageable(user, projectId);
+    return this.work.removeInvitation(tenantOf(user), projectId, invitationId, user, ip);
+  }
+
+  @Post('tasks')
+  @RequirePermissions('projects:update')
+  async createTasks(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Body() dto: CreateTasksDto,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    await this.access.assertManageable(user, projectId);
+    return this.work.createTasks(tenantOf(user), projectId, dto.tasks, user, ip);
+  }
+
+  @Patch('tasks/:taskId')
+  @RequirePermissions('projects:update')
+  async updateTask(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Param('taskId', ParseUUIDPipe) taskId: string,
+    @Body() dto: UpdateTaskDto,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    await this.access.assertManageable(user, projectId);
+    return this.work.updateTask(tenantOf(user), projectId, taskId, dto, user, ip);
+  }
+
+  @Delete('tasks/:taskId')
+  @RequirePermissions('projects:update')
+  async removeTask(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Param('taskId', ParseUUIDPipe) taskId: string,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    await this.access.assertManageable(user, projectId);
+    return this.work.removeTask(tenantOf(user), projectId, taskId, user, ip);
+  }
+}
+
+/** Tipos de colaborador de la empresa. */
+@Controller('project-roles')
+export class ProjectRolesController {
+  constructor(private readonly roles: ProjectRolesService) {}
+
+  @Get()
+  @RequirePermissions('projects:read')
+  list(@CurrentUser() user: AuthUser) {
+    return this.roles.list(tenantOf(user));
+  }
+
+  @Post()
+  @RequirePermissions('projects:read-all', 'projects:update')
+  create(@Body() dto: CreateProjectRoleDto, @CurrentUser() user: AuthUser, @ClientIp() ip: string | null) {
+    return this.roles.create(tenantOf(user), dto.name, user, ip);
+  }
+
+  @Patch(':roleId')
+  @RequirePermissions('projects:read-all', 'projects:update')
+  update(
+    @Param('roleId', ParseUUIDPipe) roleId: string,
+    @Body() dto: UpdateProjectRoleDto,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    return this.roles.update(tenantOf(user), roleId, dto, user, ip);
+  }
+}

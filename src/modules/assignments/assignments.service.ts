@@ -12,6 +12,7 @@ import { AccessService } from '../access-control/access.service';
 import { AuditService } from '../audit/audit.service';
 import { FilesService } from '../files/files.service';
 import type { FileMetadata, FileTarget, UploadedFileLike } from '../files/files.types';
+import { canExecuteSql } from './assignable';
 import { AssignmentEvents } from './assignment-events.service';
 import type { CompleteDto, CreateAssignmentDto, EvidenceDto, LocationDto } from './dto';
 import {
@@ -172,14 +173,14 @@ export class AssignmentsService {
     return loadRules(this.dataSource, tenantOf(user));
   }
 
-  /** Colaboradores del tenant a quienes se puede asignar trabajo. */
+  /** Personas de la empresa a quienes se puede asignar trabajo. */
   assignees(tenantId: string, userId: string | null = null): Promise<{ userId: string; name: string; email: string }[]> {
     return this.dataSource.query(
       `SELECT u.id AS "userId", trim(concat(u.first_name, ' ', u.last_name)) AS name, u.email
          FROM tenant_users tu
          JOIN users u ON u.id = tu.user_id AND u.status = 'active'
-         JOIN roles r ON r.id = tu.role_id AND r.code = 'employee'
         WHERE tu.tenant_id = $1 AND tu.status = 'active' AND ($2::uuid IS NULL OR u.id = $2)
+          AND ${canExecuteSql('tu')}
         ORDER BY name`,
       [tenantId, userId],
     );
