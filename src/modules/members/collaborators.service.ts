@@ -10,9 +10,12 @@ const SELECT = `
          tu.status, tu.created_at AS "joinedAt", r.code AS "roleCode", r.name AS "roleName",
          (SELECT max(t.created_at) FROM refresh_tokens t
            WHERE t.user_id = u.id AND t.tenant_id = tu.tenant_id) AS "lastActiveAt",
-         coalesce((SELECT json_agg(json_build_object('id', p.id, 'name', p.name, 'code', p.code) ORDER BY p.name)
+         coalesce((SELECT json_agg(json_build_object('id', p.id, 'name', p.name, 'code', p.code, 'position', pt.role) ORDER BY p.name)
                      FROM project_members m JOIN projects p ON p.id = m.project_id AND p.archived_at IS NULL
+                     LEFT JOIN project_team pt ON pt.project_id = m.project_id AND pt.user_id = m.user_id AND pt.active
                     WHERE m.user_id = u.id AND m.tenant_id = tu.tenant_id), '[]') AS projects,
+         EXISTS (SELECT 1 FROM tenant_role_permissions(tu.tenant_id, tu.role_id) rp JOIN permissions pm ON pm.id = rp.permission_id
+                  WHERE pm.code = 'projects:read-all') AS "seesAllProjects",
          a.active, a.in_progress AS "inProgress", a.completed, a.total
     FROM tenant_users tu
     JOIN users u ON u.id = tu.user_id
