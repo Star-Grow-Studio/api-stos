@@ -270,7 +270,7 @@ export class GroupsService {
                            WHERE t.id = $1 AND pm.module_id = m.id)) AS "inPlan"
          FROM permissions p JOIN modules m ON m.id = p.module_id AND m.is_active
         WHERE p.is_active AND p.scope = 'tenant' AND p.type = 'action'
-        ORDER BY m.name, p.name`,
+        ORDER BY m.name, p.code NOT LIKE '%:read', p.code NOT LIKE '%:read-all', p.name`,
       [tenantId],
     );
   }
