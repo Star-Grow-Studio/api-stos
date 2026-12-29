@@ -381,8 +381,12 @@ describe('Asignaciones (e2e)', () => {
     const created = (await http.post(url).set(as(admin)).send(task).expect(201)).body;
     expect(created).toMatchObject({ configured: true, todayAssignment: null });
 
+    // Al arrancar crea la que falta; la revisión de cada hora no la repite.
     const job = app.get(RecurrentTasksService);
-    await job.generateDue();
+    await job.onApplicationBootstrap();
+    const row = async () =>
+      (await http.get(url).set(as(admin)).expect(200)).body.find((t: { id: string }) => t.id === created.id);
+    expect((await row()).todayAssignment).not.toBeNull();
     await job.generateDue();
     const generate = () => http.post(`${url}/${created.id}/generate`).set(as(admin)).expect(200);
     const first = (await generate()).body;

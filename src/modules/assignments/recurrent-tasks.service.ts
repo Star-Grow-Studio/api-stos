@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, type OnApplicationBootstrap } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { DataSource, EntityManager } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
@@ -54,7 +54,7 @@ const SELECT = `
 
 /** Programaciones que generan una asignación el día que les corresponde. */
 @Injectable()
-export class RecurrentTasksService {
+export class RecurrentTasksService implements OnApplicationBootstrap {
   private readonly logger = new Logger(RecurrentTasksService.name);
 
   constructor(
@@ -151,6 +151,16 @@ export class RecurrentTasksService {
     if (!task.isActive) throw new ConflictException('Activa la tarea programada antes de generar la asignación');
     const assignmentId = await this.generate(tenantOf(user), id, user.userId);
     return this.assignments.get(user, assignmentId);
+  }
+
+  /** Al arrancar se pone al día: si estuvo apagado en el cambio de hora, no espera al siguiente. */
+  async onApplicationBootstrap(): Promise<void> {
+    try {
+      await this.generateDue();
+    } catch (error) {
+      // No debe impedir que la API arranque; se reintenta cada hora.
+      this.logger.error('No se revisaron las tareas programadas al arrancar', error instanceof Error ? error.stack : error);
+    }
   }
 
   /** Cada hora crea lo que toca hoy y aún no existe; repetirlo no duplica. */
