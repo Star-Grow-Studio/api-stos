@@ -3,7 +3,7 @@ import { defineModule } from '../define-module';
 export const AssignmentsModule = defineModule({
   code: 'assignments',
   name: 'Asignaciones',
-  description: 'Distribuye el trabajo por colaborador con prioridades claras.',
+  description: 'Distribuye el trabajo por usuario con prioridades claras.',
   scope: 'tenant',
   permissions: [
     { code: 'assignments:access', type: 'module_access', name: 'Acceder a Asignaciones' },

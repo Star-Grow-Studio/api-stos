@@ -107,7 +107,7 @@ export class RequestsService {
   async assign(user: AuthUser, id: string, employeeId: string, ip: string | null) {
     await this.find(user, id);
     const [employee] = await this.assignments.assignees(tenantOf(user), employeeId);
-    if (!employee) throw new BadRequestException('Elige un colaborador activo de la empresa');
+    if (!employee) throw new BadRequestException('Elige un usuario activo de la empresa');
     await this.change(user, id, ip, 'request.assigned', async (tx) => {
       await tx.query(
         `UPDATE requests SET assignee_id = $2, status = CASE WHEN status = 'RECEIVED' THEN 'ASSIGNED' ELSE status END

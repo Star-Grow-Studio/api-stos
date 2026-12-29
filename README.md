@@ -500,6 +500,8 @@ Prefijo `/api`. Estado: ✅ implementado · 🟡 temporal.
 | PUT | `/users/:userId/role` | `users:assign-role` |
 | POST | `/users/:userId/deactivate` · `/reactivate` | `users:update` |
 | GET | `/users/invitations` | `users:read` |
+| GET | `/users/invitations/tracking` | `users:read` |
+| GET | `/auth/invitations/open/:trackId.gif` | Público, 60/min |
 | POST | `/users/invitations` | `users:create` |
 | POST | `/users/invitations/:id/resend` | `users:create` |
 | DELETE | `/users/invitations/:id` | `users:create` |
@@ -562,6 +564,7 @@ La app **no arranca** si falta alguna obligatoria. Mantén `.env.example` sin va
 | `OTP_SECRET` | Mínimo 32 caracteres, **distinto** del secreto JWT |
 | `OTP_TTL_MINUTES` | Por defecto 10 |
 | `INVITATION_TTL_DAYS` | Por defecto 7 |
+| `API_URL` | Opcional. URL pública de esta API, para saber si se abrió el correo de invitación. En Render se toma sola |
 | `APP_URL`, `APP_NAME` | URL del frontend (para enlaces) y nombre en los correos |
 | `MAIL_DRIVER` | `console` o `smtp` (`console` **prohibido** en producción) |
 | `MAIL_FROM` | Remitente |

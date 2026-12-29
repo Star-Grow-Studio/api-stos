@@ -2,6 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createTransport, Transporter } from 'nodemailer';
 
+const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
 @Injectable()
 export class MailService {
   private readonly logger = new Logger(MailService.name);
@@ -53,8 +55,17 @@ export class MailService {
 
   sendInvitation(
     to: string,
-    p: { tenantName: string; inviterName: string; groupNames: string; link: string; ttlDays: number },
+    p: {
+      tenantName: string; inviterName: string; groupNames: string; link: string; ttlDays: number;
+      /** Imagen que avisa de que se abrió el correo. */
+      openPixelUrl?: string;
+    },
   ) {
+    const [inviter, tenant, app, groups, link] = [p.inviterName, p.tenantName, this.appName, p.groupNames, p.link].map(escapeHtml);
+    const small = 'font-size:13px;color:#52606d';
+    const pixel = p.openPixelUrl
+      ? `<img src="${escapeHtml(p.openPixelUrl)}" width="1" height="1" alt="" style="display:block;border:0">`
+      : '';
     return this.send(
       to,
       `${p.inviterName} te invitó a ${p.tenantName} en ${this.appName}`,
@@ -62,6 +73,12 @@ export class MailService {
         `Acepta la invitación aquí:\n\n    ${p.link}\n\n` +
         `El enlace vence en ${p.ttlDays} días y solo puede usarse una vez. ` +
         `Si no esperabas esta invitación, ignora este mensaje.`,
+      `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1f2933;max-width:520px">` +
+        `<p>Hola,</p><p><strong>${inviter}</strong> te invitó a unirte a <strong>${tenant}</strong> en ${app} en el grupo <strong>${groups}</strong>.</p>` +
+        `<p><a href="${link}" style="display:inline-block;padding:12px 20px;border-radius:8px;background:#0b6bcb;color:#ffffff;text-decoration:none;font-weight:bold">Aceptar invitación</a></p>` +
+        `<p style="${small}">Si el botón no funciona, copia este enlace en tu navegador:<br><a href="${link}" style="word-break:break-all">${link}</a></p>` +
+        `<p style="${small}">El enlace vence en ${p.ttlDays} días y solo puede usarse una vez. Si no esperabas esta invitación, ignora este mensaje.</p>` +
+        `</div>${pixel}`,
     );
   }
 
@@ -83,11 +100,11 @@ export class MailService {
     );
   }
 
-  private async send(to: string, subject: string, text: string) {
+  private async send(to: string, subject: string, text: string, html?: string) {
     if (!this.transporter) {
       this.logger.warn(`[MAIL:console] Para: ${to} | ${subject}\n${text}`);
       return;
     }
-    await this.transporter.sendMail({ from: this.from, to, subject, text });
+    await this.transporter.sendMail({ from: this.from, to, subject, text, html });
   }
 }

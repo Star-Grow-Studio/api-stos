@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, type OnApplicationBootstrap } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { DataSource, EntityManager } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
@@ -54,7 +54,7 @@ const SELECT = `
 
 /** Programaciones que generan una asignación el día que les corresponde. */
 @Injectable()
-export class RecurrentTasksService {
+export class RecurrentTasksService implements OnApplicationBootstrap {
   private readonly logger = new Logger(RecurrentTasksService.name);
 
   constructor(
@@ -153,6 +153,16 @@ export class RecurrentTasksService {
     return this.assignments.get(user, assignmentId);
   }
 
+  /** Al arrancar se pone al día: si estuvo apagado en el cambio de hora, no espera al siguiente. */
+  async onApplicationBootstrap(): Promise<void> {
+    try {
+      await this.generateDue();
+    } catch (error) {
+      // No debe impedir que la API arranque; se reintenta cada hora.
+      this.logger.error('No se revisaron las tareas programadas al arrancar', error instanceof Error ? error.stack : error);
+    }
+  }
+
   /** Cada hora crea lo que toca hoy y aún no existe; repetirlo no duplica. */
   @Cron(CronExpression.EVERY_HOUR, { timeZone: TIME_ZONE })
   async generateDue(): Promise<number> {
@@ -232,7 +242,7 @@ export class RecurrentTasksService {
   private async validate(user: AuthUser, dto: RecurrentTaskDto): Promise<void> {
     const tenantId = tenantOf(user);
     if (!(await this.assignments.assignees(tenantId, dto.assigneeId)).length) {
-      throw new BadRequestException('Elige un colaborador activo de la empresa');
+      throw new BadRequestException('Elige un usuario activo de la empresa');
     }
     const [project] = await this.dataSource.query(
       `SELECT latitude FROM projects WHERE id = $1 AND tenant_id = $2 AND archived_at IS NULL`,

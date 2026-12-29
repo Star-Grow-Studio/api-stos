@@ -205,7 +205,7 @@ export class AssignmentsService {
     const existing = await alreadyCreated(this.dataSource, user.userId, operation);
     if (existing) return this.get(user, existing);
     if (!(await this.assignees(tenantId, dto.assigneeId)).length) {
-      throw new BadRequestException('Elige un colaborador activo de la empresa');
+      throw new BadRequestException('Elige un usuario activo de la empresa');
     }
     if (dto.startDate && dto.startDate > dto.dueDate) {
       throw new BadRequestException('La fecha límite no puede ser anterior a la de inicio');
@@ -475,7 +475,7 @@ export class AssignmentsService {
   private async own(user: AuthUser, id: string): Promise<AssignmentView> {
     const assignment = await this.get(user, id);
     if (assignment.assigneeId !== user.userId) {
-      throw new ForbiddenException('Solo el colaborador asignado puede ejecutarla');
+      throw new ForbiddenException('Solo el usuario asignado puede ejecutarla');
     }
     return assignment;
   }

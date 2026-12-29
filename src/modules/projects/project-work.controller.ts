@@ -121,31 +121,55 @@ export class ProjectWorkController {
   }
 }
 
-/** Tipos de colaborador de la empresa. */
-@Controller('project-roles')
+/** Cargos de un proyecto. Cada cambio responde con la lista completa. */
+@Controller('projects/:projectId/roles')
 export class ProjectRolesController {
-  constructor(private readonly roles: ProjectRolesService) {}
+  constructor(
+    private readonly roles: ProjectRolesService,
+    private readonly access: ProjectAccessService,
+  ) {}
 
   @Get()
   @RequirePermissions('projects:read')
-  list(@CurrentUser() user: AuthUser) {
-    return this.roles.list(tenantOf(user));
+  async list(@Param('projectId', ParseUUIDPipe) projectId: string, @CurrentUser() user: AuthUser) {
+    await this.access.assertVisible(user, projectId);
+    return this.roles.list(tenantOf(user), projectId);
   }
 
   @Post()
-  @RequirePermissions('projects:read-all', 'projects:update')
-  create(@Body() dto: CreateProjectRoleDto, @CurrentUser() user: AuthUser, @ClientIp() ip: string | null) {
-    return this.roles.create(tenantOf(user), dto.name, user, ip);
+  @RequirePermissions('projects:update')
+  async create(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Body() dto: CreateProjectRoleDto,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    await this.access.assertManageable(user, projectId);
+    return this.roles.create(tenantOf(user), projectId, dto.name, user, ip);
   }
 
   @Patch(':roleId')
-  @RequirePermissions('projects:read-all', 'projects:update')
-  update(
+  @RequirePermissions('projects:update')
+  async update(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
     @Param('roleId', ParseUUIDPipe) roleId: string,
     @Body() dto: UpdateProjectRoleDto,
     @CurrentUser() user: AuthUser,
     @ClientIp() ip: string | null,
   ) {
-    return this.roles.update(tenantOf(user), roleId, dto, user, ip);
+    await this.access.assertManageable(user, projectId);
+    return this.roles.update(tenantOf(user), projectId, roleId, dto, user, ip);
+  }
+
+  @Delete(':roleId')
+  @RequirePermissions('projects:update')
+  async remove(
+    @Param('projectId', ParseUUIDPipe) projectId: string,
+    @Param('roleId', ParseUUIDPipe) roleId: string,
+    @CurrentUser() user: AuthUser,
+    @ClientIp() ip: string | null,
+  ) {
+    await this.access.assertManageable(user, projectId);
+    return this.roles.remove(tenantOf(user), projectId, roleId, user, ip);
   }
 }
