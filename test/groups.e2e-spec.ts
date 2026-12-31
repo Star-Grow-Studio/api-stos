@@ -48,6 +48,8 @@ describe('Grupos de permisos (e2e)', () => {
     return named(`${name} ${run}`, body.groups);
   };
   const cleanup = async () => {
+    await db.query(`DELETE FROM assignments WHERE project_id IN (SELECT id FROM projects WHERE code LIKE 'E2E-GR-%')`);
+    await db.query(`DELETE FROM projects WHERE code LIKE 'E2E-GR-%'`);
     await db.query(`DELETE FROM invitations WHERE email LIKE $1`, [`%${DOMAIN}`]);
     await db.query(`DELETE FROM tenant_users WHERE user_id IN (SELECT id FROM users WHERE email LIKE $1)`, [`%${DOMAIN}`]);
     await db.query(`DELETE FROM audit_log WHERE actor_id IN (SELECT id FROM users WHERE email LIKE $1)`, [`%${DOMAIN}`]);
@@ -137,6 +139,57 @@ describe('Grupos de permisos (e2e)', () => {
       .send({ assignableGroupIds: [named('Líderes de equipo').id] }).expect(403);
     await http.delete(`/api/groups/${own.id}`).set(worker).expect(204);
     await http.put(`/api/groups/${managers.id}/members`).set(admin).send({ remove: [workerId] }).expect(200);
+  });
+
+  it('los permisos valen solo en los proyectos del grupo, y cada acción por separado', async () => {
+    const project = async (suffix: string) => {
+      const code = `E2E-GR-${run}${suffix}`;
+      const body = { code, name: code, client: 'C', owner: 'O', startDate: '2026-10-01', endDate: '2027-11-01' };
+      return (await http.post('/api/projects').set(admin).send(body).expect(201)).body.id as string;
+    };
+    const [inside, outside] = [await project('A'), await project('B')];
+    const site = { latitude: 4.6, longitude: -74.1 };
+    await db.query(`UPDATE projects SET latitude = $2, longitude = $3 WHERE id = ANY($1)`, [
+      [inside, outside], site.latitude, site.longitude,
+    ]);
+    const fieldWorker = (await db.query(`SELECT id FROM users WHERE email = 'employee@demo.local'`))[0].id as string;
+    const work = (projectId: string, title: string) => ({
+      projectId, assigneeId: fieldWorker, title, priority: 'Media', dueDate: '2027-10-01', tasks: ['Revisar'],
+    });
+    const make = async (projectId: string) =>
+      (await http.post('/api/assignments').set(admin).send(work(projectId, 'Trabajo ajeno'))
+        .expect(201)).body.id as string;
+    const [near, far] = [await make(inside), await make(outside)];
+
+    const view = ['projects:read', 'projects:portfolio', 'assignments:read', 'assignments:read-all'];
+    const auditors = await create('Auditores', view, { projectIds: [inside] });
+    await http.put(`/api/users/${workerId}/groups`).set(admin).send({ groupIds: [auditors.id] }).expect(200);
+    const seen = async (path: string) => {
+      const { body } = await http.get(path).set(worker).expect(200);
+      return (body.items ?? body).map((x: { id: string }) => x.id) as string[];
+    };
+    expect(await seen('/api/projects')).toEqual([inside]);
+    expect(await seen('/api/assignments')).toEqual([near]);
+    await http.get(`/api/projects/${outside}`).set(worker).expect(404);
+    await http.get(`/api/assignments/${far}`).set(worker).expect(404);
+
+    // Puede agregar, pero no editar ni cancelar, y solo en su proyecto.
+    await http.patch(`/api/groups/${auditors.id}`).set(admin).send({ permissions: [...view, 'assignments:create'] }).expect(200);
+    await http.post('/api/assignments').set(worker).send(work(inside, 'Trabajo propio')).expect(201);
+    await http.post('/api/assignments').set(worker).send(work(outside, 'Trabajo propio')).expect(403);
+    await http.post(`/api/assignments/${near}/tasks`).set(worker).send({ title: 'Otra tarea' }).expect(403);
+    await http.post(`/api/assignments/${near}/cancel`).set(worker).send({ reason: 'Ya no se hace' }).expect(403);
+
+    // Tampoco lleva permisos a proyectos que no alcanza.
+    await http.patch(`/api/groups/${auditors.id}`).set(admin)
+      .send({ permissions: [...view, 'users:manage-groups'] }).expect(200);
+    for (const extra of [{ projectIds: [outside] }, { allProjects: true }]) {
+      await http.post('/api/groups').set(worker).send({ name: `Escala ${run}`, permissions: view, ...extra }).expect(403);
+    }
+
+    await http.patch(`/api/groups/${auditors.id}`).set(admin).send({ allProjects: true, permissions: view }).expect(200);
+    expect(await seen('/api/projects')).toEqual(expect.arrayContaining([inside, outside]));
+    await http.put(`/api/users/${workerId}/groups`).set(admin).send({ groupIds: [named('Colaboradores').id] }).expect(200);
   });
 
   it('no gestiona a quien está en un grupo fuera de su alcance', async () => {

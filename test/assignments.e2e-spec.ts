@@ -277,7 +277,7 @@ describe('Asignaciones (e2e)', () => {
   it('una asignación no cumplida queda en espera hasta reanudarla', async () => {
     const created = (
       await http.post('/api/assignments').set(as(admin)).send({ ...body(), tasks: ['Revisar'] }).expect(201)
-    ).body as typeof assignment & { assigneeId: string; dueDate: string; priority: string };
+    ).body as typeof assignment & { title: string; assigneeId: string; dueDate: string; priority: string };
     const url = `/api/assignments/${created.id}`;
     await http.post(`${url}/start`).set(as(employee)).expect(200);
 

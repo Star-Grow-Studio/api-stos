@@ -73,7 +73,8 @@ describe('Visibilidad por asignación (e2e)', () => {
     const list = (await http.get(`/api/projects?search=E2E-CL-${run}`).set(as(token)).expect(200)).body.items;
     expect(list.map((p: { id: string }) => p.id)).toEqual([assigned.id]);
     const seen = (await http.get(`/api/projects/${assigned.id}`).set(as(token)).expect(200)).body;
-    expect(seen.canManage).toBe(false);
+    expect(seen.actions).toContain('projects:read');
+    expect(seen.actions).not.toContain('projects:update');
     await http.patch(`/api/projects/${assigned.id}`).set(as(token)).send({ name: 'Cambiado' }).expect(403);
     await http.post('/api/projects').set(as(token)).send({}).expect(403);
     await http.get(url).set(as(token)).expect(403);
