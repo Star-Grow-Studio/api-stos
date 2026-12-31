@@ -46,7 +46,7 @@ export class ProjectLocationController {
     @CurrentUser() user: AuthUser,
     @ClientIp() ip: string | null,
   ) {
-    await this.access.assertManageable(user, id);
+    await this.access.assertCan(user, id);
     const tenantId = tenantOf(user);
     // En UPDATE ... RETURNING el driver devuelve `[filas, cantidad]`.
     const [rows] = await this.dataSource.query(

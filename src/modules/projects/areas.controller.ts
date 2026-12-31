@@ -47,7 +47,7 @@ export class AreasController {
     @CurrentUser() user: AuthUser,
     @ClientIp() ip: string | null,
   ) {
-    await this.access.assertManageable(user, projectId);
+    await this.access.assertCan(user, projectId);
     return this.areas.create(tenantOf(user), projectId, dto, user, ip);
   }
 
@@ -60,7 +60,7 @@ export class AreasController {
     @CurrentUser() user: AuthUser,
     @ClientIp() ip: string | null,
   ) {
-    await this.access.assertManageable(user, projectId);
+    await this.access.assertCan(user, projectId);
     return this.areas.update(tenantOf(user), projectId, areaId, dto, user, ip);
   }
 
@@ -74,7 +74,7 @@ export class AreasController {
     @CurrentUser() user: AuthUser,
     @ClientIp() ip: string | null,
   ) {
-    await this.access.assertManageable(user, projectId);
+    await this.access.assertCan(user, projectId);
     return this.areas.setImage(tenantOf(user), projectId, areaId, file, user, ip);
   }
 
@@ -86,7 +86,7 @@ export class AreasController {
     @CurrentUser() user: AuthUser,
     @ClientIp() ip: string | null,
   ) {
-    await this.access.assertManageable(user, projectId);
+    await this.access.assertCan(user, projectId);
     return this.areas.removeImage(tenantOf(user), projectId, areaId, user, ip);
   }
 
@@ -99,7 +99,7 @@ export class AreasController {
     @CurrentUser() user: AuthUser,
     @ClientIp() ip: string | null,
   ) {
-    await this.access.assertManageable(user, projectId);
+    await this.access.assertCan(user, projectId);
     return this.areas.remove(tenantOf(user), projectId, areaId, user, ip);
   }
 }

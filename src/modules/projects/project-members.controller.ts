@@ -21,13 +21,13 @@ export class ProjectMembersController {
   constructor(private readonly members: ProjectMembersService) {}
 
   @Get()
-  @RequirePermissions('projects:read-all', 'projects:update')
+  @RequirePermissions('projects:read-all', 'projects:manage-team')
   list(@Param('projectId', ParseUUIDPipe) projectId: string, @CurrentUser() user: AuthUser) {
     return this.members.list(tenantOf(user), projectId);
   }
 
   @Put()
-  @RequirePermissions('projects:read-all', 'projects:update')
+  @RequirePermissions('projects:read-all', 'projects:manage-team')
   set(
     @Param('projectId', ParseUUIDPipe) projectId: string,
     @Body() dto: SetProjectMembersDto,

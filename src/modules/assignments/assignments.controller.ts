@@ -21,7 +21,7 @@ import type { AuthUser } from '../../common/auth/auth-user';
 import { AuthOnly, CurrentUser } from '../../common/auth/decorators';
 import { tenantOf } from '../../common/auth/tenant-of';
 import { ClientIp } from '../../common/http/client-ip.decorator';
-import { RequirePermissions } from '../access-control/decorators';
+import { RequireAnyPermission, RequirePermissions } from '../access-control/decorators';
 import type { UploadedFileLike } from '../files/files.types';
 import { AssignmentFeedbackService } from './assignment-feedback.service';
 import { AssignmentManagementService } from './assignment-management.service';
@@ -75,7 +75,7 @@ export class AssignmentsController {
   }
 
   @Get('assignees')
-  @RequirePermissions('assignments:create')
+  @RequireAnyPermission('assignments:create', 'assignments:edit', 'assignments:plan')
   assignees(@CurrentUser() user: AuthUser) {
     return this.assignments.assignees(tenantOf(user));
   }
@@ -119,7 +119,7 @@ export class AssignmentsController {
   }
 
   @Put(':id')
-  @RequirePermissions('assignments:create')
+  @RequirePermissions('assignments:edit')
   update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: UpdateAssignmentDto,
@@ -131,7 +131,7 @@ export class AssignmentsController {
 
   @Post(':id/cancel')
   @HttpCode(200)
-  @RequirePermissions('assignments:create')
+  @RequirePermissions('assignments:cancel')
   cancel(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: CancelDto,
@@ -142,7 +142,7 @@ export class AssignmentsController {
   }
 
   @Post(':id/tasks')
-  @RequirePermissions('assignments:create')
+  @RequirePermissions('assignments:edit')
   addTask(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: TaskDto,
@@ -153,7 +153,7 @@ export class AssignmentsController {
   }
 
   @Delete(':id/tasks/:taskId')
-  @RequirePermissions('assignments:create')
+  @RequirePermissions('assignments:edit')
   removeTask(
     @Param('id', ParseUUIDPipe) id: string,
     @Param('taskId', ParseUUIDPipe) taskId: string,
@@ -209,7 +209,7 @@ export class AssignmentsController {
   }
 
   @Post(':id/non-compliances')
-  @RequirePermissions('assignments:create')
+  @RequirePermissions('assignments:reopen')
   registerNonCompliance(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: NonComplianceDto,
@@ -221,7 +221,7 @@ export class AssignmentsController {
 
   @Post(':id/reopen')
   @HttpCode(200)
-  @RequirePermissions('assignments:create')
+  @RequirePermissions('assignments:reopen')
   reopen(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ReopenDto,
@@ -234,7 +234,7 @@ export class AssignmentsController {
   /** Salir de la espera por incumplimiento y volver al ciclo activo. */
   @Post(':id/resume')
   @HttpCode(200)
-  @RequirePermissions('assignments:create')
+  @RequirePermissions('assignments:reopen')
   resume(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthUser,

@@ -90,12 +90,12 @@ export class ProjectWorkService {
     private readonly invitations: InvitationsService,
   ) {}
 
-  async get(tenantId: string, projectId: string, canManage: boolean): Promise<ProjectWorkView> {
+  async get(tenantId: string, projectId: string, managesTeam: boolean): Promise<ProjectWorkView> {
     if (!(await this.projects.findById(tenantId, projectId))) {
       throw new NotFoundException('Proyecto no encontrado');
     }
     const work = await this.read(this.dataSource.manager, projectId);
-    return canManage ? work : { ...work, invitations: [] };
+    return managesTeam ? work : { ...work, invitations: [] };
   }
 
   /** Mismo correo de invitación que en Usuarios y permisos. Si ya tenía una pendiente, solo se le suma el proyecto. */

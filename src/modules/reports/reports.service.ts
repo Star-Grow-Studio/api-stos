@@ -75,7 +75,7 @@ export class ReportsService implements OnModuleInit {
     if (dto.periodStart > dto.periodEnd) {
       throw new BadRequestException('La fecha de inicio no puede ser posterior a la fecha de fin');
     }
-    await this.assertCanExport(user, dto.projectId ?? null);
+    await this.assertCan(user, 'reports:export', dto.projectId ?? null);
     let projectName = 'Consolidado de proyectos';
     if (dto.projectId) {
       const [project] = await this.dataSource.query(
@@ -128,7 +128,7 @@ export class ReportsService implements OnModuleInit {
   }
 
   async remove(user: AuthUser, id: string, ip: string | null): Promise<void> {
-    await this.assertCanExport(user, (await this.find(user, id)).projectId);
+    await this.assertCan(user, 'reports:delete', (await this.find(user, id)).projectId);
     await this.dataSource.query(`DELETE FROM reports WHERE id = $1`, [id]);
     await this.audit.log(this.entry('report.deleted', user, id, ip));
   }
@@ -180,8 +180,8 @@ export class ReportsService implements OnModuleInit {
   }
 
   /** El consolidado reúne todos los proyectos: es de quien los alcanza todos. */
-  private async assertCanExport(user: AuthUser, projectId: string | null): Promise<void> {
-    if (!includes(await this.access.reach(user, 'reports:export'), projectId)) {
+  private async assertCan(user: AuthUser, permission: 'reports:export' | 'reports:delete', projectId: string | null): Promise<void> {
+    if (!includes(await this.access.reach(user, permission), projectId)) {
       throw new ForbiddenException(
         projectId
           ? 'Tu grupo no te permite gestionar informes de este proyecto'

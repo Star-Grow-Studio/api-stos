@@ -3,7 +3,8 @@ import { DataSource, EntityManager } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
 import { tenantOf } from '../../common/auth/tenant-of';
 import { AccessService } from '../access-control/access.service';
-import { gives, includes, reachOf, type Reach } from '../access-control/project-reach';
+import type { PermissionCode } from '../access-control/catalog';
+import { gives, reachOf, type Reach } from '../access-control/project-reach';
 import { AssignmentsService } from '../assignments/assignments.service';
 import { AuditService } from '../audit/audit.service';
 import { FilesService } from '../files/files.service';
@@ -60,14 +61,17 @@ export class RequestsService {
   }
 
   async list(user: AuthUser) {
-    return this.dataSource.query(
+    const rows: { projectId: string }[] = await this.dataSource.query(
       `${SELECT} AND ${VISIBLE} ORDER BY r.created_at DESC LIMIT 300`,
       [tenantOf(user), await this.reach(user), user.userId],
     );
+    const actions = await this.access.actionsBy(user, 'requests');
+    return rows.map((row) => ({ ...row, actions: actions(row.projectId) }));
   }
 
   async get(user: AuthUser, id: string) {
     const request = await this.find(user, id);
+    const actions = (await this.access.actionsBy(user, 'requests'))(request.projectId);
     const activities = await this.dataSource.query(
       `SELECT a.id, a.request_id AS "requestId", a.type, a.author_id AS "authorId", a.content, a.metadata,
               a.created_at AS "createdAt",
@@ -77,12 +81,13 @@ export class RequestsService {
          FROM request_activities a LEFT JOIN users u ON u.id = a.author_id
         WHERE a.request_id = $1 AND ($2::boolean OR a.type <> 'internal_note')
         ORDER BY a.created_at DESC`,
-      [id, includes(await this.access.reach(user, 'requests:manage'), request.projectId), request.requesterName],
+      [id, actions.includes('requests:manage'), request.requesterName],
     );
     const photos = await observationPhotos(this.files, tenantOf(user), id);
     const attachments = await this.files.list(attachmentScope(tenantOf(user), id));
     return {
       ...request,
+      actions,
       activities: activities.map((a: { id: string }) => ({ ...a, attachments: photos.get(a.id) ?? [] })),
       attachments: attachments.map((f) => ({
         id: f.id, name: f.fileName, mimeType: f.mimeType, sizeBytes: f.sizeBytes, url: f.url,
@@ -95,7 +100,7 @@ export class RequestsService {
     if ((status === 'REJECTED' || status === 'RESOLVED') && !note) {
       throw new BadRequestException(status === 'REJECTED' ? 'Indica el motivo del rechazo' : 'Describe la solución');
     }
-    const before = await this.managed(user, id);
+    const before = await this.allowed(user, id, 'requests:manage');
     if (before.status === status) return this.get(user, id);
     await this.change(user, id, ip, 'request.status_changed', async (tx) => {
       await tx.query(
@@ -118,7 +123,7 @@ export class RequestsService {
   }
 
   async assign(user: AuthUser, id: string, employeeId: string, ip: string | null) {
-    await this.managed(user, id);
+    await this.allowed(user, id, 'requests:assign');
     const [employee] = await this.assignments.assignees(tenantOf(user), employeeId);
     if (!employee) throw new BadRequestException('Elige un usuario activo de la empresa');
     await this.change(user, id, ip, 'request.assigned', async (tx) => {
@@ -135,7 +140,7 @@ export class RequestsService {
   }
 
   async addActivity(user: AuthUser, id: string, dto: ActivityDto, ip: string | null) {
-    await this.managed(user, id);
+    await this.allowed(user, id, 'requests:manage');
     await this.change(user, id, ip, `request.${dto.type}`, async (tx) => {
       await this.activity(tx, id, dto.type, user, dto.content);
     });
@@ -143,7 +148,7 @@ export class RequestsService {
   }
 
   async convert(user: AuthUser, id: string, dto: ConvertDto, ip: string | null) {
-    await this.managed(user, id, 'requests:convert');
+    await this.allowed(user, id, 'requests:convert');
     await this.change(user, id, ip, 'request.converted', async (tx) => {
       // La fila queda bloqueada: dos clics no crean dos asignaciones.
       const [request] = await tx.query(`SELECT * FROM requests WHERE id = $1`, [id]);
@@ -184,7 +189,7 @@ export class RequestsService {
   }
 
   /** Cambiarla exige el permiso en su proyecto, no solo verla. */
-  private async managed(user: AuthUser, id: string, permission = 'requests:manage') {
+  private async allowed(user: AuthUser, id: string, permission: PermissionCode) {
     const request = await this.find(user, id);
     await this.access.assertCanOn(user, permission, request.projectId);
     return request;

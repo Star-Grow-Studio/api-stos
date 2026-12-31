@@ -34,12 +34,12 @@ export class ProjectsService {
     return this.repository.facets(tenantOf(user), await this.access.visible(user));
   }
 
-  /** Incluye `canManage`: si este usuario puede editar el proyecto y sus fotos y áreas. */
-  async get(user: AuthUser, id: string): Promise<ProjectView & { canManage: boolean }> {
-    const canManage = await this.access.assertVisible(user, id);
+  /** Incluye `actions`: lo que este usuario puede hacer en el proyecto. */
+  async get(user: AuthUser, id: string): Promise<ProjectView & { actions: string[] }> {
+    await this.access.assertVisible(user, id);
     const project = await this.repository.findById(tenantOf(user), id);
     if (!project) throw new NotFoundException('Proyecto no encontrado');
-    return { ...project, canManage };
+    return { ...project, actions: await this.access.actions(user, id) };
   }
 
   async create(
@@ -104,7 +104,7 @@ export class ProjectsService {
     actor: AuthUser,
     ip: string | null,
   ): Promise<ProjectView> {
-    await this.access.assertManageable(actor, id);
+    await this.access.assertCan(actor, id);
     try {
       await this.dataSource.transaction(async (tx) => {
         const current = await this.repository.lockById(tx, tenantId, id);
@@ -138,7 +138,7 @@ export class ProjectsService {
 
   /** "Eliminar" = archivar: el proyecto deja de listarse pero conserva su historial. */
   async archive(tenantId: string, id: string, actor: AuthUser, ip: string | null) {
-    await this.access.assertArchivable(actor, id);
+    await this.access.assertCan(actor, id, 'projects:archive');
     return this.dataSource.transaction(async (tx) => {
       if (!(await this.repository.lockById(tx, tenantId, id))) {
         throw new NotFoundException('Proyecto no encontrado');

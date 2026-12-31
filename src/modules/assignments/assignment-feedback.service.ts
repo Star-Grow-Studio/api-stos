@@ -36,6 +36,9 @@ export interface FeedbackPost extends FeedbackReply {
  * quienes pueden crear asignaciones. No se edita ni se borra. Si nació de una novedad, reúne
  * también lo que el solicitante observa desde el portal.
  */
+/** Basta uno para comentar en una asignación ajena. */
+const MANAGES = ['assignments:create', 'assignments:edit', 'assignments:reopen', 'assignments:cancel'];
+
 @Injectable()
 export class AssignmentFeedbackService {
   constructor(
@@ -118,8 +121,8 @@ export class AssignmentFeedbackService {
     if (await alreadyApplied(this.dataSource, user.userId, assignmentId, operation)) return this.list(user, assignmentId);
     const assignment = await this.assignments.get(user, assignmentId);
     const isAssignee = assignment.assigneeId === user.userId;
-    if (!isAssignee && !(await this.access.getAccess(user))?.permissions.includes('assignments:create')) {
-      throw new ForbiddenException('Solo el usuario asignado o un administrador pueden publicar');
+    if (!isAssignee && !assignment.actions?.some((code) => MANAGES.includes(code))) {
+      throw new ForbiddenException('Solo comenta el usuario asignado o quien gestiona la asignación');
     }
 
     const action = entry.parentId ? 'assignment.feedback_replied' : 'assignment.feedback_posted';

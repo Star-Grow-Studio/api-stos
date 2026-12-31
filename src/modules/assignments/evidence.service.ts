@@ -64,13 +64,17 @@ export class EvidenceService {
 
   async list(user: AuthUser) {
     const rows = await this.query(user);
-    return Promise.all(rows.map((row) => this.view(user, row)));
+    const actions = await this.access.actionsBy(user, 'evidence');
+    return Promise.all(
+      rows.map(async (row) => ({ ...(await this.view(user, row)), actions: actions(row.projectId as string) })),
+    );
   }
 
   async get(user: AuthUser, id: string) {
     const [row] = await this.query(user, id);
     if (!row) throw new NotFoundException('Evidencia no encontrada');
-    return this.view(user, row);
+    const actions = await this.access.actionsBy(user, 'evidence');
+    return { ...(await this.view(user, row)), actions: actions(row.projectId as string) };
   }
 
   async approve(user: AuthUser, id: string, ip: string | null) {
@@ -84,7 +88,7 @@ export class EvidenceService {
     const evidence = await this.reviewed(user, id);
     const dueDate = dto.dueDate ?? today();
     if (evidence.assignmentStatus === 'completed') {
-      await this.nonCompliance.reopen(user, id, { reason: dto.reason, dueDate }, ip);
+      await this.nonCompliance.reopen(user, id, { reason: dto.reason, dueDate }, ip, 'evidence:review');
     }
     await this.saveReview(user, id, 'rejected', dto.reason, dto.dueDate ?? null, ip);
     return this.get(user, id);

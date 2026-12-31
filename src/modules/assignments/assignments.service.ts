@@ -10,6 +10,7 @@ import { DataSource, EntityManager } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
 import { tenantOf } from '../../common/auth/tenant-of';
 import { AccessService } from '../access-control/access.service';
+import type { PermissionCode } from '../access-control/catalog';
 import { AuditService } from '../audit/audit.service';
 import { FilesService } from '../files/files.service';
 import type { FileMetadata, FileTarget, UploadedFileLike } from '../files/files.types';
@@ -56,6 +57,8 @@ const EVIDENCE_TARGET: FileTarget = {
 export interface AssignmentView {
   /** Reglas vigentes de la empresa; solo en el detalle. */
   rules?: OperationRules;
+  /** Lo que puede hacer con ella quien la consulta. */
+  actions?: string[];
   id: string;
   code: string;
   title: string;
@@ -169,10 +172,10 @@ export class AssignmentsService {
     );
   }
 
-  /** Cambiarla exige poder gestionar asignaciones en su proyecto, no solo verla. */
-  async managed(user: AuthUser, id: string): Promise<AssignmentView> {
+  /** Cambiarla exige el permiso en su proyecto, no solo verla. */
+  async allowed(user: AuthUser, id: string, permission: PermissionCode): Promise<AssignmentView> {
     const assignment = await this.get(user, id);
-    await this.access.assertCanOn(user, 'assignments:create', assignment.projectId);
+    await this.access.assertCanOn(user, permission, assignment.projectId);
     return assignment;
   }
 
@@ -181,7 +184,8 @@ export class AssignmentsService {
       `${SELECT} AND ${visibleSql('$2', '$3')} ORDER BY a.number DESC LIMIT 200`,
       [tenantOf(user), await this.access.reach(user, 'assignments:read-all'), user.userId],
     );
-    return rows.map(withProgress);
+    const actions = await this.access.actionsBy(user, 'assignments');
+    return rows.map((row) => ({ ...withProgress(row), actions: actions(row.projectId) }));
   }
 
   async get(user: AuthUser, id: string): Promise<AssignmentView> {
@@ -190,7 +194,8 @@ export class AssignmentsService {
       [tenantOf(user), id, await this.access.reach(user, 'assignments:read-all'), user.userId],
     );
     if (!row) throw new NotFoundException('Asignación no encontrada');
-    return { ...withProgress(row), rules: await this.rules(user) };
+    const actions = await this.access.actionsBy(user, 'assignments');
+    return { ...withProgress(row), actions: actions(row.projectId), rules: await this.rules(user) };
   }
 
   private rules(user: AuthUser): Promise<OperationRules> {
@@ -224,7 +229,7 @@ export class AssignmentsService {
     dto: CreateAssignmentDto,
     ip: string | null,
     operation = NOW,
-    permission = 'assignments:create',
+    permission: PermissionCode = 'assignments:create',
   ): Promise<AssignmentView> {
     const tenantId = tenantOf(user);
     const existing = await alreadyCreated(this.dataSource, user.userId, operation);

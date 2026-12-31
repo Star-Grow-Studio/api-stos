@@ -68,14 +68,14 @@ export class RecurrentTasksService implements OnApplicationBootstrap {
   async list(user: AuthUser): Promise<RecurrentTaskView[]> {
     return this.dataSource.query(`${SELECT} ORDER BY r.created_at DESC LIMIT 200`, [
       tenantOf(user),
-      await this.access.reach(user, 'assignments:create'),
+      await this.access.reach(user, 'assignments:plan'),
     ]);
   }
 
   async get(user: AuthUser, id: string): Promise<RecurrentTaskView> {
     const [row] = await this.dataSource.query(`${SELECT} AND r.id = $3`, [
       tenantOf(user),
-      await this.access.reach(user, 'assignments:create'),
+      await this.access.reach(user, 'assignments:plan'),
       id,
     ]);
     if (!row) throw new NotFoundException('Tarea programada no encontrada');
@@ -258,7 +258,7 @@ export class RecurrentTasksService implements OnApplicationBootstrap {
       [dto.projectId, tenantId],
     );
     if (!project) throw new BadRequestException('El proyecto no existe');
-    await this.access.assertCanOn(user, 'assignments:create', dto.projectId);
+    await this.access.assertCanOn(user, 'assignments:plan', dto.projectId);
     if (project.latitude === null) {
       throw new BadRequestException('Define la ubicación del proyecto antes de programar trabajo');
     }

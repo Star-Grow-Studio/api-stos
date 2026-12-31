@@ -73,7 +73,7 @@ export class ProjectPhotosController {
     @CurrentUser() user: AuthUser,
     @ClientIp() ip: string | null,
   ) {
-    await this.access.assertManageable(user, projectId);
+    await this.access.assertCan(user, projectId);
     if (dto.areaId) await this.areas.assertBelongs(tenantOf(user), projectId, dto.areaId);
     const uploaded = await this.files.upload(this.scope(user, projectId), files ?? [], definedOnly(dto), user, ip);
     await this.work.recordPhotos(tenantOf(user), projectId, uploaded.length, user);
@@ -89,7 +89,7 @@ export class ProjectPhotosController {
     @CurrentUser() user: AuthUser,
     @ClientIp() ip: string | null,
   ) {
-    await this.access.assertManageable(user, projectId);
+    await this.access.assertCan(user, projectId);
     if (dto.areaId) await this.areas.assertBelongs(tenantOf(user), projectId, dto.areaId);
     // Al reasignar el área se descarta la etiqueta de texto de las fotos antiguas.
     const patch = { ...dto, ...(dto.areaId !== undefined ? { area: null } : {}) };
@@ -105,7 +105,7 @@ export class ProjectPhotosController {
     @CurrentUser() user: AuthUser,
     @ClientIp() ip: string | null,
   ) {
-    await this.access.assertManageable(user, projectId);
+    await this.access.assertCan(user, projectId);
     await this.files.remove(this.scope(user, projectId), fileId, user, ip);
   }
 }

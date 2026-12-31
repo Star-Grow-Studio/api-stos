@@ -3,6 +3,8 @@ import { DataSource, EntityManager } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
 import { isUniqueViolation } from '../../common/db-utils';
 import { AccessService } from '../access-control/access.service';
+import { CATALOG } from '../access-control/catalog';
+import type { AnyModuleDef } from '../access-control/define-module';
 import { gives, reachOf, type Grants } from '../access-control/project-reach';
 import { AuditService } from '../audit/audit.service';
 import type { ChangeGroupMembersDto, CreateGroupDto, UpdateGroupDto } from './dto';
@@ -14,6 +16,8 @@ const MANAGE_GROUPS = 'users:manage-groups';
 const HIDDEN_MODULES = ['analytics', 'feedback'];
 /** Se deduce del alcance del grupo, no se marca. */
 const DERIVED = 'projects:read-all';
+/** Orden de lectura del catálogo: primero ver, después crear y editar. */
+const ORDER = (CATALOG as readonly AnyModuleDef[]).flatMap((m) => m.permissions.map((p) => p.code as string));
 
 interface GroupRow {
   id: string;
@@ -58,7 +62,9 @@ export class GroupsService {
       this.catalog(this.dataSource, tenantId),
       this.projects(tenantId, user),
     ]);
-    const visible = catalog.filter((p) => !HIDDEN_MODULES.includes(p.module) && p.code !== DERIVED);
+    const visible = catalog
+      .filter((p) => !HIDDEN_MODULES.includes(p.module) && p.code !== DERIVED)
+      .sort((a, b) => ORDER.indexOf(a.code) - ORDER.indexOf(b.code));
     const canManage = actor.permissions.includes(MANAGE_GROUPS);
     return {
       modules: [...new Set(visible.map((p) => p.module))].map((code) => {

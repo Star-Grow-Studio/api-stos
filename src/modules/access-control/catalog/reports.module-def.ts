@@ -8,6 +8,7 @@ export const ReportsModule = defineModule({
   permissions: [
     { code: 'reports:access', type: 'module_access', name: 'Acceder a Informes' },
     { code: 'reports:read', type: 'action', name: 'Ver informes' },
-    { code: 'reports:export', type: 'action', name: 'Exportar informes' },
+    { code: 'reports:export', type: 'action', name: 'Generar informes' },
+    { code: 'reports:delete', type: 'action', name: 'Eliminar informes' },
   ],
 });

@@ -68,6 +68,15 @@ export class AccessService {
     return union(reach, own.map(({ id }) => id));
   }
 
+  /** Para cada proyecto, las acciones de un módulo que puede hacer en él. */
+  async actionsBy(user: AuthUser, module: string): Promise<(projectId: string | null) => string[]> {
+    const [access, grants] = await Promise.all([this.getAccess(user), this.grants(user)]);
+    const actions = (access?.permissions ?? [])
+      .filter((code) => code.startsWith(`${module}:`))
+      .map((code) => ({ code, reach: reachOf(grants, (group) => gives(group, code)) }));
+    return (projectId) => actions.filter(({ reach }) => includes(reach, projectId)).map(({ code }) => code);
+  }
+
   async assertCanOn(user: AuthUser, code: string, projectId: string): Promise<void> {
     if (!includes(await this.reach(user, code), projectId)) {
       throw new ForbiddenException({

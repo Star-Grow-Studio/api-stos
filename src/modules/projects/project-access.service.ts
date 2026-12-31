@@ -1,6 +1,7 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import type { AuthUser } from '../../common/auth/auth-user';
 import { AccessService } from '../access-control/access.service';
+import type { PermissionCode } from '../access-control/catalog';
 import { includes, type Reach } from '../access-control/project-reach';
 
 /** Qué proyectos alcanza un usuario dentro de su tenant y cuáles puede cambiar. */
@@ -12,20 +13,18 @@ export class ProjectAccessService {
     return this.access.visibleProjects(user);
   }
 
-  /** Un proyecto ajeno responde 404: no se revela que existe. Devuelve si puede cambiarlo. */
-  async assertVisible(user: AuthUser, projectId: string): Promise<boolean> {
+  /** Un proyecto ajeno responde 404: no se revela que existe. */
+  async assertVisible(user: AuthUser, projectId: string): Promise<void> {
     if (!includes(await this.visible(user), projectId)) throw new NotFoundException('Proyecto no encontrado');
-    return includes(await this.access.reach(user, 'projects:update'), projectId);
   }
 
-  async assertManageable(user: AuthUser, projectId: string): Promise<void> {
-    if (!(await this.assertVisible(user, projectId))) {
-      throw new ForbiddenException('Solo puedes consultar este proyecto');
-    }
+  /** Lo que puede hacer en el proyecto. */
+  async actions(user: AuthUser, projectId: string): Promise<string[]> {
+    return (await this.access.actionsBy(user, 'projects'))(projectId);
   }
 
-  async assertArchivable(user: AuthUser, projectId: string): Promise<void> {
+  async assertCan(user: AuthUser, projectId: string, permission: PermissionCode = 'projects:update'): Promise<void> {
     await this.assertVisible(user, projectId);
-    await this.access.assertCanOn(user, 'projects:archive', projectId);
+    await this.access.assertCanOn(user, permission, projectId);
   }
 }

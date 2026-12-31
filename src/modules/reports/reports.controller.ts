@@ -45,7 +45,7 @@ export class ReportsController {
 
   @Delete(':id')
   @HttpCode(204)
-  @RequirePermissions('reports:export')
+  @RequirePermissions('reports:delete')
   remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser, @ClientIp() ip: string | null) {
     return this.reports.remove(user, id, ip);
   }
