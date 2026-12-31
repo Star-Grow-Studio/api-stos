@@ -11,17 +11,17 @@ Documento para el desarrollador fullstack. Explica **cómo funciona el backend h
 Una plataforma **SaaS multitenant**: varias empresas (tenants) comparten la misma aplicación y la misma base de datos, con sus datos aislados. Tiene dos áreas:
 
 - **Plataforma**: la operan los administradores del sistema. Crean planes, tenants y supervisan la auditoría.
-- **Tenant**: cada empresa cliente. Sus usuarios ven solo los módulos que su **plan** incluye y solo las acciones que su **rol** permite.
+- **Tenant**: cada empresa cliente. Sus usuarios ven solo los módulos que su **plan** incluye y solo las acciones que sus **grupos de permisos** permiten.
 
 ### Principios que gobiernan todo el diseño
 
 1. **El backend es la única autoridad.** El frontend oculta botones por comodidad; la seguridad la aplica cada endpoint.
 2. **Denegar por defecto.** Un endpoint sin política de acceso declarada responde 403.
-3. **El código manda sobre módulos, permisos y roles.** Se definen en archivos del repositorio y se sincronizan a la BD al arrancar. Nadie los crea desde una pantalla.
+3. **El código manda sobre módulos, permisos y roles de plataforma.** Se definen en archivos del repositorio y se sincronizan a la BD al arrancar. Lo que sí configura cada empresa desde una pantalla son sus **grupos de permisos**.
 4. **Lo comercial vive en la BD.** Planes, qué módulos incluye cada plan y qué plan tiene cada tenant se administran desde el panel de plataforma, sin desplegar.
 5. **El tenant sale solo del token.** Nunca del body, de la URL ni de un header.
 6. **Todo cambio sensible deja auditoría** en la misma transacción que el cambio.
-7. **Nada se borra, se desactiva.** Planes, roles, permisos, módulos, miembros y tenants.
+7. **Nada se borra, se desactiva.** Planes, roles, permisos, módulos, miembros y tenants. Excepción: un grupo de permisos vacío sí se elimina.
 
 ---
 
@@ -93,13 +93,13 @@ Comandos útiles: `npm run migration:show`, `npm run migration:revert`. **Nunca 
 
 Contraseña de todos: `Dev12345!`. Plan `starter`: incluye **Ventas**, no Inventario.
 
-| Email | Contextos | Rol |
+| Email | Contextos | Rol de plataforma o grupo |
 |---|---|---|
-| `admin@platform.local` | plataforma + tenant demo | `super_admin` y `tenant_admin` |
-| `admin@demo.local` | tenant demo | `tenant_admin` |
-| `seller@demo.local` | tenant demo | `seller` |
-| `warehouse@demo.local` | tenant demo | `warehouse` |
-| `lead@demo.local` | tenant demo | `team_lead` |
+| `admin@platform.local` | plataforma + tenant demo | `super_admin` y Administradores |
+| `admin@demo.local` | tenant demo | Administradores |
+| `employee@demo.local` | tenant demo | Colaboradores |
+| `owner@demo.local` | tenant demo | Responsables de proyecto |
+| `lead@demo.local` | tenant demo | Líderes de equipo |
 | `support@platform.local` (opcional en el seed) | plataforma | `platform_support` |
 
 En desarrollo los correos no salen: el contenido (códigos OTP, enlaces de invitación) aparece en el log del servidor con el prefijo `[MAIL:console]`.
@@ -115,6 +115,7 @@ IDENTIDAD        users · user_otps · refresh_tokens
 CATÁLOGO         modules · permissions · roles · role_permissions      (sincronizado desde código)
 COMERCIAL        plans · plan_modules                                  (panel de plataforma)
 TENANTS          tenants · tenant_settings · tenant_users · invitations
+GRUPOS           permission_groups · permission_group_members · permission_group_assignables · invitation_groups
 PLATAFORMA       platform_admins
 AUDITORÍA        audit_log
 ```
@@ -125,7 +126,7 @@ AUDITORÍA        audit_log
 plans ──< plan_modules >── modules ──< permissions >──< role_permissions >── roles
   │
   └──< tenants ──< tenant_users >── users
-         │              └─ role_id → roles (scope 'tenant')
+         │              └──< permission_group_members >── permission_groups (permissions text[])
          ├──< tenant_settings (1:1)
          └──< invitations
 
@@ -134,8 +135,8 @@ users ── platform_admins (role_id → roles, scope 'platform')
 
 ### Garantías que impone la propia BD
 
-- **Scope de rol a nivel de BD.** `tenant_users`, `invitations` y `platform_admins` usan una clave foránea compuesta `(role_id, role_scope)` hacia `roles (id, scope)`, con un `CHECK` fijo. Resultado: es imposible asignar un rol de plataforma a una membresía de tenant, aunque el código falle.
-- Un usuario tiene **un solo rol por tenant**: `UNIQUE (tenant_id, user_id)`.
+- **Scope de rol a nivel de BD.** `platform_admins` usa una clave foránea compuesta (y la conservan `tenant_users` e `invitations`, donde `role_id` ya es solo histórico y admite nulo) `(role_id, role_scope)` hacia `roles (id, scope)`, con un `CHECK` fijo. Resultado: es imposible asignar un rol de plataforma a una membresía de tenant, aunque el código falle.
+- Un usuario tiene **una sola membresía por tenant** (`UNIQUE (tenant_id, user_id)`) y puede estar en **varios grupos**.
 - Una sola invitación pendiente por correo y tenant (índice único parcial).
 - `audit_log` **no** tiene clave foránea a `tenants`, para conservar el historial aunque el tenant se elimine.
 - Los correos son `citext` (sin distinguir mayúsculas).
@@ -176,7 +177,7 @@ Los tipos se derivan del catálogo, así que `@RequirePermissions('invoicez:read
 
 | Tipo | Ejemplo | Tiene `:access` | Se ve cuando |
 |---|---|---|---|
-| De plan | `sales`, `inventory` | Sí | El plan del tenant lo incluye **y** el rol tiene su `:access` |
+| De plan | `sales`, `inventory` | Sí | El plan del tenant lo incluye **y** algún grupo de la persona tiene su `:access` |
 | Núcleo | `users`, `settings` | No | Siempre disponible; lo protegen solo sus permisos de acción |
 | Contenedor | `catalog` | No | Agrupa permisos compartidos (`products:read`); no es pantalla |
 | Plataforma | `platform` | Sí | Solo en contexto `platform`; nunca va en un plan |
@@ -205,7 +206,7 @@ Solo se pueden asignar a un plan los módulos de scope `tenant` con permiso `:ac
 
 ### Roles predefinidos
 
-Los tenants **no crean ni editan roles**; solo asignan uno de esta lista.
+Los de plataforma deciden qué puede hacer cada `platform_admin`. Los de tenant ya no se asignan a personas: la migración `PermissionGroups` los usó para crear los grupos iniciales de cada empresa (ver «Grupos de permisos»).
 
 | Rol | Scope | Permisos |
 |---|---|---|
@@ -234,19 +235,33 @@ Corre en `onApplicationBootstrap` y es **idempotente**, todo dentro de una trans
 
 ### La regla central
 
-> **Permiso efectivo = permisos del rol ∩ módulos del plan del tenant**
+> **Permiso efectivo = suma de los permisos de todos sus grupos**; los `:access`, solo si el plan incluye el módulo
 
 Calculada por `AccessService.getAccess(user)` y devuelta en `GET /api/me/access`:
 
-- **Contexto tenant.** Requiere membresía `active`, usuario `active`, tenant `active` y rol `is_active`. Los permisos de **acción** del rol se conservan siempre; los `:access` solo si el plan incluye ese módulo. También devuelve `modules` (los del plan).
+- **Contexto tenant.** Requiere membresía `active`, usuario `active`, y tenant `active`. Se suman los permisos de sus grupos con la función SQL `tenant_member_permissions(member)`. Los de **acción** se conservan siempre, aunque el plan no incluya el módulo; los `:access` solo si el plan incluye ese módulo. También devuelve `modules` (los del plan).
 - **Contexto plataforma.** Los permisos de scope `platform` del rol del `platform_admin`.
 - **Contexto `none`.** Sin permisos.
 
-Ejemplo: con el plan `starter` (solo Ventas), un `warehouse` tiene `inventory:access` en su rol, pero `/me/access` **no se lo devuelve**. Para el frontend, lo que no está en la lista no existe.
+Quien no está en ningún grupo puede entrar, pero no recibe ningún permiso.
+
+### Grupos de permisos
+
+Cada empresa crea sus grupos en «Usuarios y permisos > Grupos». Un grupo define qué acciones permite, a qué otros grupos pueden sumar personas sus miembros (`permission_group_assignables`) y quiénes están en él. Los cambios aplican de inmediato.
+
+- **Grupos iniciales:** Administradores, Líderes de equipo, Colaboradores y Responsables de proyecto. Se pueden cambiar, salvo Administradores.
+- **Administradores** (`is_admin`) tiene todos los permisos, no se edita ni se elimina, y conserva al menos una persona activa (`LAST_ADMIN`).
+- **Grupo por defecto** (`is_default`): recibe a quienes se invitan desde un proyecto. Siempre hay uno y no se elimina.
+- **`users:manage-groups`** permite crear y configurar grupos. Solo un administrador lo concede, y quien lo tiene no puede dar permisos que no tiene (`PERMISSION_NOT_GRANTABLE`).
+- **`users:assign-role`** permite agregar y quitar personas, y solo en los grupos que los grupos propios tienen como asignables (`GROUP_NOT_ASSIGNABLE`).
+- **Nadie cambia sus propios grupos** (`CANNOT_MODIFY_SELF`).
+- Un grupo con personas o invitaciones vigentes no se elimina (`GROUP_NOT_EMPTY`).
+
+En SQL, `canSql('tu.id', 'permiso')` (`access-control/groups.sql.ts`) comprueba el permiso de una membresía.
 
 ### Caché
 
-En memoria, 60 s, clave `userId|ctx|tenantId`. Se invalida **después del commit** con `invalidateUser`, `invalidateTenant` o `invalidateAll` en cada cambio de rol, plan, estado o membresía. Con varias instancias hay que pasarla a Redis (solo cambia esta clase); mientras tanto, desfase máximo de 60 s entre instancias.
+En memoria, 60 s, clave `userId|ctx|tenantId`. Se invalida **después del commit** con `invalidateUser`, `invalidateTenant` o `invalidateAll` en cada cambio de grupos, plan, estado o membresía. Con varias instancias hay que pasarla a Redis (solo cambia esta clase); mientras tanto, desfase máximo de 60 s entre instancias.
 
 ---
 
@@ -394,7 +409,7 @@ Todo bajo `/api/platform/*`, protegido con permisos de scope `platform`. Un toke
 
 `AuditService.log(entry, tx)` recibe el `EntityManager` de la transacción: el registro se confirma o revierte **junto con el cambio**. Se consulta con `GET /platform/audit` (filtros por tenant, actor, prefijo de acción y fechas).
 
-Acciones registradas hoy: `plan.created|updated|modules_changed|activated|deactivated`, `tenant.created|updated|suspended|reactivated|cancelled|plan_changed`, `user.password_changed|password_reset`, `member.role_changed|deactivated|reactivated`, `invitation.created|resent|revoked|accepted`.
+Acciones registradas hoy: `plan.created|updated|modules_changed|activated|deactivated`, `tenant.created|updated|suspended|reactivated|cancelled|plan_changed`, `user.password_changed|password_reset`, `member.groups_changed|deactivated|reactivated`, `group.created|updated|deleted|members_changed`, `invitation.created|resent|revoked|accepted`.
 
 > **Nunca** se registran contraseñas, tokens ni códigos en `metadata`.
 
@@ -413,7 +428,7 @@ Acciones registradas hoy: `plan.created|updated|modules_changed|activated|deacti
 ### Dos formas de aceptar
 
 ```
-GET /auth/invitations/preview?token=…  → { email, tenantName, roleName, userExists, expiresAt }
+GET /auth/invitations/preview?token=…  → { email, tenantName, groupNames, userExists, expiresAt }
 
   userExists = false  →  POST /auth/invitations/accept   (público)
                          crea la cuenta con la contraseña elegida, la une al tenant
@@ -426,16 +441,14 @@ GET /auth/invitations/preview?token=…  → { email, tenantName, roleName, user
 
 ### Reglas de gestión de miembros
 
-**Anti-autoescalada por subconjunto de permisos**, sin configuración extra:
-
-- Solo puedes **asignar** un rol cuyos permisos estén *todos* contenidos en los de tu rol.
-- Solo puedes **gestionar** (cambiar rol, desactivar, reactivar) a quien tenga un rol contenido en el tuyo.
+- Un administrador asigna cualquier grupo y gestiona a cualquiera.
+- Los demás solo **asignan** los grupos que los suyos tienen como asignables, y solo **gestionan** (cambiar grupos, desactivar, reactivar) a quien está por completo dentro de ellos (`USER_NOT_MANAGEABLE`).
 - **Nunca** puedes modificarte a ti mismo (`CANNOT_MODIFY_SELF`).
-- El tenant siempre conserva al menos un `tenant_admin` activo (`LAST_ADMIN`).
+- El tenant siempre conserva al menos un administrador activo (`LAST_ADMIN`).
 
-Ejemplo: `team_lead` puede asignar `team_lead` y `seller`, pero no `tenant_admin` ni `warehouse`, y no puede tocar a un `tenant_admin`. `GET /users/roles` devuelve solo los roles asignables por el usuario actual, y `GET /users` marca cada fila con `manageable` e `isSelf` para que la UI habilite o no las acciones.
+Ejemplo: con los grupos iniciales, un Líder de equipo puede sumar personas a Líderes de equipo y a Colaboradores, pero no tocar a un administrador. `GET /groups` marca cada grupo con `editable` y `assignable`, y `GET /users` marca cada fila con `manageable` e `isSelf`, para que la UI habilite o no las acciones.
 
-Efectos: cambiar rol invalida la caché del usuario al instante; **desactivar** además revoca sus sesiones **en ese tenant** (las de otros contextos no se tocan).
+Efectos: cambiar los grupos invalida la caché del usuario al instante; **desactivar** además revoca sus sesiones **en ese tenant** (las de otros contextos no se tocan).
 
 ---
 
@@ -496,10 +509,14 @@ Prefijo `/api`. Estado: ✅ implementado · 🟡 temporal.
 | Método | Ruta | Permiso |
 |---|---|---|
 | GET | `/users` | `users:read` |
-| GET | `/users/roles` | `users:read` |
-| PUT | `/users/:userId/role` | `users:assign-role` |
+| PUT | `/users/:userId/groups` | `users:assign-role` |
+| GET | `/groups` | `users:read`, `users:create` o `users:manage-groups` |
+| POST · PATCH · DELETE | `/groups` · `/groups/:id` | `users:manage-groups` |
+| PUT | `/groups/:id/members` | `users:assign-role` |
 | POST | `/users/:userId/deactivate` · `/reactivate` | `users:update` |
 | GET | `/users/invitations` | `users:read` |
+| GET | `/users/invitations/tracking` | `users:read` |
+| GET | `/auth/invitations/open/:trackId.gif` | Público, 60/min |
 | POST | `/users/invitations` | `users:create` |
 | POST | `/users/invitations/:id/resend` | `users:create` |
 | DELETE | `/users/invitations/:id` | `users:create` |
@@ -534,9 +551,13 @@ Prefijo `/api`. Estado: ✅ implementado · 🟡 temporal.
 | `WEAK_PASSWORD` | 400 | No cumple la política (`errors[]` con los motivos) |
 | `INVALID_CODE` | 400 | OTP inválido, vencido o agotado |
 | `INVALID_INVITATION` | 400 | Invitación inválida, vencida, usada o revocada |
-| `ROLE_NOT_FOUND` | 400 | Rol inexistente |
-| `ROLE_NOT_ASSIGNABLE` | 403 | El rol excede los permisos del actor |
-| `USER_NOT_MANAGEABLE` | 403 | El usuario destino tiene un rol mayor que el del actor |
+| `GROUP_NOT_FOUND` | 400 | Grupo inexistente en la empresa |
+| `GROUP_NOT_ASSIGNABLE` | 403 | El actor no puede sumar ni quitar personas de ese grupo |
+| `PERMISSION_NOT_GRANTABLE` | 403 | El actor no puede dar o quitar ese permiso |
+| `GROUP_NAME_TAKEN` | 409 | Ya hay un grupo con ese nombre |
+| `GROUP_NOT_EMPTY` | 409 | Tiene personas o invitaciones vigentes |
+| `GROUP_IS_DEFAULT` | 409 | Es el grupo por defecto |
+| `USER_NOT_MANAGEABLE` | 403 | El usuario destino está en grupos fuera del alcance del actor |
 | `CANNOT_MODIFY_SELF` | 403 | No puedes modificar tu propia cuenta |
 | `INVITATION_EMAIL_MISMATCH` | 403 | La invitación es para otra cuenta |
 | `LAST_ADMIN` | 409 | Debe quedar al menos un administrador |
@@ -562,6 +583,7 @@ La app **no arranca** si falta alguna obligatoria. Mantén `.env.example` sin va
 | `OTP_SECRET` | Mínimo 32 caracteres, **distinto** del secreto JWT |
 | `OTP_TTL_MINUTES` | Por defecto 10 |
 | `INVITATION_TTL_DAYS` | Por defecto 7 |
+| `API_URL` | Opcional. URL pública de esta API, para saber si se abrió el correo de invitación. En Render se toma sola |
 | `APP_URL`, `APP_NAME` | URL del frontend (para enlaces) y nombre en los correos |
 | `MAIL_DRIVER` | `console` o `smtp` (`console` **prohibido** en producción) |
 | `MAIL_FROM` | Remitente |
@@ -577,7 +599,7 @@ Correo previsto: **Resend** al inicio (plan gratuito, SMTP o API); migrar a Clou
 
 1. Crear `catalog/<modulo>.module-def.ts` con `defineModule({ code, name, scope, permissions })`. Si es un módulo de plan, incluir `<modulo>:access` y los permisos de acción.
 2. Registrarlo en `CATALOG` (`catalog/index.ts`). Los tipos se actualizan solos.
-3. Decidir qué roles lo reciben y editar `roles.definition.ts` (los roles con `'*'` lo reciben solos).
+3. Administradores lo recibe solo. Para darlo a los grupos que ya existen hace falta una migración; si no, cada empresa lo marca en su pantalla de grupos.
 4. Backend: controladores con `@RequireModule('<codigo>')` y `@RequirePermissions(...)`; tablas con `tenant_id`.
 5. Frontend: ruta con `data.permissions: ['<codigo>:access']` y entrada de menú.
 6. Tests: 403 sin permiso, 403 si el plan no incluye el módulo, y aislamiento entre tenants.
@@ -591,21 +613,19 @@ Esto permite desplegar un módulo «apagado», probarlo con un tenant de pruebas
 | Cambio | ¿Despliegue? |
 |---|---|
 | Crear un módulo o permiso | Sí |
-| Crear un rol o cambiar sus permisos | Sí (decisión de diseño: el código manda) |
+| Crear un grupo o cambiar sus permisos | No (cada empresa, en «Grupos») |
 | Qué módulos incluye un plan | No (panel de plataforma) |
 | Crear tenants y planes, cambiar el plan de un tenant | No |
-| Asignar un rol existente a un usuario | No |
-
-Si en el futuro hay que gestionar roles sin desplegar, la opción es un **modelo híbrido**: columna `source` en `roles`, el sync solo toca los de código y el panel de plataforma gestiona los personalizados. Es una extensión del diseño actual, no un rediseño.
+| Agregar o quitar personas de un grupo | No |
 
 ### Cambios sobre el catálogo existente
 
 | Cambio | Qué hacer |
 |---|---|
-| Agregar un permiso a un módulo | Añadirlo al `module-def` y a los roles que lo necesiten |
+| Agregar un permiso a un módulo | Añadirlo al `module-def` y, con una migración, a los grupos que lo necesiten |
 | Renombrar un código | **Evitarlo.** El `code` es el identificador estable: crear uno nuevo y deprecar el anterior |
-| Quitar un permiso | Quitarlo del código; el sync lo marca inactivo y lo retira de los roles |
-| Dividir un permiso en dos | Crear los dos nuevos, asignarlos a los roles que tenían el original, deprecar el viejo |
+| Quitar un permiso | Quitarlo del código; el sync lo marca inactivo y deja de aplicar en los grupos |
+| Dividir un permiso en dos | Crear los dos nuevos, asignarlos con una migración a los grupos que tenían el original, deprecar el viejo |
 
 ### Nuevo endpoint de tenant (patrón)
 
@@ -641,7 +661,7 @@ Comprobaciones que validan el diseño de punta a punta (todas con los usuarios d
 | Refresh con el mismo token dos veces | La segunda da 401 y cierra todas las sesiones |
 | Suspender un tenant | Sus usuarios reciben 403 al instante y su refresh da 401 |
 | Quitar un módulo del plan sin `confirmRemoval` | 409 con `affectedTenants` |
-| `team_lead` invita con rol `tenant_admin` | 403 `ROLE_NOT_ASSIGNABLE` |
+| Un Líder de equipo invita al grupo Administradores | 403 `GROUP_NOT_ASSIGNABLE` |
 | Invitar sobre el cupo del plan | 409 `USER_LIMIT_REACHED` |
 | Aceptar dos veces la misma invitación | La segunda da 400 `INVALID_INVITATION` |
 
@@ -656,7 +676,7 @@ Comprobaciones que validan el diseño de punta a punta (todas con los usuarios d
 - **Caché de acceso en memoria**: con varias instancias, un desfase de hasta 60 s.
 - **El refresh token viaja en el body** (cómodo en desarrollo). En producción, cookie `HttpOnly; Secure; SameSite`.
 - **Política de contraseñas básica**. Se puede reforzar con `zxcvbn` o consulta de contraseñas filtradas (k-anonimato).
-- **Regla de subconjunto estricta**: un rol de gestión de usuarios sin permisos de negocio (tipo «RRHH») no podría asignar roles operativos. Alternativa: lista explícita `canAssign` por rol.
+- **El plan no limita las acciones en la API**: solo la web oculta los módulos que el plan no incluye. Un permiso de acción sigue valiendo si se llama a la API directamente.
 - **Cambiar de plan** valida contra usuarios activos pero no contra invitaciones pendientes; se corrige al aceptar, porque el cupo se vuelve a verificar.
 - **Sin CRUD de `platform_admins`**: el permiso `platform-admins:manage` existe pero no hay endpoints.
 
@@ -696,10 +716,10 @@ No uses `npm run seed` en producción. La contraseña se escribe en el prompt oc
 | Decisión | Motivo |
 |---|---|
 | Monolito modular, no microservicios | Menos costo e infraestructura; transacciones reales; el modelo aún cambia mucho |
-| Catálogo y roles en código | Un solo origen de verdad, tipado, versionado y revisable; sin desincronización con los endpoints |
-| Plan separado del rol | Lo comercial (qué módulos se venden) se cambia sin desplegar; lo técnico (qué permite cada rol) no |
+| Catálogo de permisos en código | Un solo origen de verdad, tipado, versionado y revisable; sin desincronización con los endpoints |
+| Plan separado de los grupos | Lo comercial (qué módulos se venden) lo decide la plataforma; quién puede hacer qué, cada empresa |
 | `:access` separado de los permisos de acción | Un permiso compartido no hace aparecer módulos ajenos |
-| Roles predefinidos, sin roles por tenant | Menos superficie de error y de soporte; cambiar un rol es una decisión de producto |
+| Grupos configurables por empresa | Cada una organiza sus permisos por pantalla y acción, sin desplegar; el código solo define qué acciones existen |
 | Contexto de sesión explícito | Un usuario puede ser admin de plataforma y miembro de tenants sin mezclar privilegios |
 | Refresh tokens opacos y rotativos | Se pueden revocar; la reutilización delata un robo |
 | Invitaciones en tabla aparte | No existen miembros «a medias»; el cupo se reserva; no hay contraseñas temporales circulando |
@@ -716,7 +736,7 @@ No uses `npm run seed` en producción. La contraseña se escribe en el prompt oc
 - **Contexto**: «sombrero» con el que opera una sesión: plataforma, un tenant concreto, o `none`.
 - **Plan**: paquete comercial con límites y módulos incluidos.
 - **Módulo de plan / núcleo / contenedor**: ver sección 5.
-- **Permiso efectivo**: resultado de combinar el rol con el plan; lo que devuelve `/me/access`.
+- **Permiso efectivo**: resultado de sumar los grupos de la persona y combinarlos con el plan; lo que devuelve `/me/access`.
 - **Scope**: ámbito de un rol o permiso (`platform` o `tenant`).
 - **Sync**: proceso que copia el catálogo del código a la BD al arrancar.
 - **Claim**: aceptar una invitación con una cuenta que ya existe.

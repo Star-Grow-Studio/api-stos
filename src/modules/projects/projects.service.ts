@@ -7,7 +7,7 @@ import { AuditService } from '../audit/audit.service';
 import type { CreateProjectDto, ListProjectsDto, UpdateProjectDto } from './dto';
 import { ProjectAccessService } from './project-access.service';
 import { ProjectsRepository } from './projects.repository';
-import { assertDateRange, diffProject, mergeProject } from './projects.rules';
+import { assertDateRange, diffProject, mergeProject, nextProgress } from './projects.rules';
 import type { Page, ProjectFields, ProjectsFacets, ProjectsSummary, ProjectView } from './projects.types';
 
 const DUPLICATE_CODE = 'Ya existe un proyecto con ese código en este tenant';
@@ -23,23 +23,23 @@ export class ProjectsService {
   ) {}
 
   async list(user: AuthUser, query: ListProjectsDto): Promise<Page<ProjectView>> {
-    return this.repository.list(tenantOf(user), query, await this.access.memberFilter(user));
+    return this.repository.list(tenantOf(user), query, await this.access.visible(user));
   }
 
   async summary(user: AuthUser): Promise<ProjectsSummary> {
-    return this.repository.summary(tenantOf(user), await this.access.memberFilter(user));
+    return this.repository.summary(tenantOf(user), await this.access.visible(user));
   }
 
   async facets(user: AuthUser): Promise<ProjectsFacets> {
-    return this.repository.facets(tenantOf(user), await this.access.memberFilter(user));
+    return this.repository.facets(tenantOf(user), await this.access.visible(user));
   }
 
-  /** Incluye `canManage`: si este usuario puede editar el proyecto y sus fotos y áreas. */
-  async get(user: AuthUser, id: string): Promise<ProjectView & { canManage: boolean }> {
-    const canManage = await this.access.assertVisible(user, id);
+  /** Incluye `actions`: lo que este usuario puede hacer en el proyecto. */
+  async get(user: AuthUser, id: string): Promise<ProjectView & { actions: string[] }> {
+    await this.access.assertVisible(user, id);
     const project = await this.repository.findById(tenantOf(user), id);
     if (!project) throw new NotFoundException('Proyecto no encontrado');
-    return { ...project, canManage };
+    return { ...project, actions: await this.access.actions(user, id) };
   }
 
   async create(
@@ -56,12 +56,13 @@ export class ProjectsService {
       owner: dto.owner,
       ownerEmail: dto.ownerEmail ?? null,
       status: dto.status ?? 'in_progress',
-      progress: dto.progress ?? 0,
+      progress: dto.progressManual === false ? null : (dto.progress ?? null),
       startDate: dto.startDate,
       endDate: dto.endDate,
       description: dto.description ?? null,
     };
 
+    const limited = (await this.access.visible(actor)) !== null;
     try {
       const id = await this.dataSource.transaction(async (tx) => {
         const tenant = await this.repository.lockTenantWithPlanLimit(tx, tenantId);
@@ -73,6 +74,8 @@ export class ProjectsService {
         }
 
         const projectId = await this.repository.insert(tx, tenantId, fields);
+        // Quien no alcanza todos los proyectos conserva el que acaba de crear.
+        if (limited) await this.repository.addMember(tx, tenantId, projectId, actor.userId);
         await this.audit.log(
           {
             action: 'project.created',
@@ -101,13 +104,14 @@ export class ProjectsService {
     actor: AuthUser,
     ip: string | null,
   ): Promise<ProjectView> {
-    await this.access.assertManageable(actor, id);
+    await this.access.assertCan(actor, id);
     try {
       await this.dataSource.transaction(async (tx) => {
-        const current = await this.repository.lockById(tx, tenantId, id);
-        if (!current) throw new NotFoundException('Proyecto no encontrado');
+        const view = await this.repository.lockById(tx, tenantId, id);
+        if (!view) throw new NotFoundException('Proyecto no encontrado');
 
-        const next = mergeProject(current, dto);
+        const current: ProjectFields = { ...view, progress: view.progressManual ? view.progress : null };
+        const next = mergeProject(current, { ...dto, progress: nextProgress(view, dto) });
         assertDateRange(next.startDate, next.endDate);
         const changes = diffProject(current, next);
         if (!Object.keys(changes).length) return;
@@ -134,7 +138,8 @@ export class ProjectsService {
   }
 
   /** "Eliminar" = archivar: el proyecto deja de listarse pero conserva su historial. */
-  archive(tenantId: string, id: string, actor: AuthUser, ip: string | null) {
+  async archive(tenantId: string, id: string, actor: AuthUser, ip: string | null) {
+    await this.access.assertCan(actor, id, 'projects:archive');
     return this.dataSource.transaction(async (tx) => {
       if (!(await this.repository.lockById(tx, tenantId, id))) {
         throw new NotFoundException('Proyecto no encontrado');

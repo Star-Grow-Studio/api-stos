@@ -2,13 +2,22 @@ import {
   BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException,
 } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
+import { isAdminSql } from '../access-control/groups.sql';
 
 /** Acepta tanto un EntityManager de transacción como el DataSource. */
 export type Db = Pick<EntityManager, 'query'>;
 
+/** Lo que cuenta de quien actúa para decidir a quién puede tocar. */
+export interface ActorMembership {
+  isAdmin: boolean;
+  permissions: string[];
+  /** Grupos a los que alguno de los suyos le permite sumar personas. */
+  assignable: string[];
+}
+
 @Injectable()
 export class MembershipPolicyService {
-  /** Bloquea la fila del tenant: serializa invitaciones, aceptaciones, reactivaciones y cambios de rol. */
+  /** Bloquea la fila del tenant: serializa invitaciones, aceptaciones, reactivaciones y cambios de grupo. */
   async lockActiveTenant(tx: Db, tenantId: string) {
     const [t] = await tx.query(`SELECT id, name, status FROM tenants WHERE id = $1 FOR UPDATE`, [tenantId]);
     if (!t) throw new NotFoundException('Tenant no encontrado');
@@ -43,68 +52,74 @@ export class MembershipPolicyService {
     }
   }
 
-  async requireActorRole(db: Db, tenantId: string, userId: string): Promise<string> {
-    const [m] = await db.query(
-      `SELECT role_id AS "roleId" FROM tenant_users
-        WHERE tenant_id = $1 AND user_id = $2 AND status = 'active'`,
+  async requireActor(db: Db, tenantId: string, userId: string): Promise<ActorMembership> {
+    const [actor] = await db.query(
+      `SELECT ${isAdminSql('tu.id')} AS "isAdmin",
+              ARRAY(SELECT p.code::text FROM tenant_member_permissions(tu.id) mp
+                      JOIN permissions p ON p.id = mp.permission_id) AS permissions,
+              ARRAY(SELECT DISTINCT a.target_group_id FROM permission_group_members m
+                      JOIN permission_group_assignables a ON a.group_id = m.group_id
+                     WHERE m.tenant_user_id = tu.id) AS assignable
+         FROM tenant_users tu
+        WHERE tu.tenant_id = $1 AND tu.user_id = $2 AND tu.status = 'active'`,
       [tenantId, userId],
     );
-    if (!m) throw new ForbiddenException('Sin membresía activa');
-    return m.roleId;
+    if (!actor) throw new ForbiddenException('Sin membresía activa');
+    return actor;
   }
 
-  async findTenantRole(db: Db, code: string) {
-    const [r] = await db.query(
-      `SELECT id, code, name FROM roles WHERE code = $1 AND scope = 'tenant' AND is_active`,
-      [code],
+  async adminGroup(db: Db, tenantId: string): Promise<{ id: string; name: string }> {
+    const [group] = await db.query(`SELECT id, name FROM permission_groups WHERE tenant_id = $1 AND is_admin`, [tenantId]);
+    if (!group) throw new NotFoundException('La empresa no tiene grupo de administradores');
+    return group;
+  }
+
+  /** Valida que los grupos sean de la empresa. Sin lista, el que marcó para las invitaciones de proyecto. */
+  async resolveGroups(db: Db, tenantId: string, ids?: string[]): Promise<{ ids: string[]; names: string[] }> {
+    const rows: { id: string; name: string }[] = await db.query(
+      `SELECT id, name FROM permission_groups
+        WHERE tenant_id = $1 AND CASE WHEN $2::uuid[] IS NULL THEN is_default ELSE id = ANY($2) END
+        ORDER BY lower(name)`,
+      [tenantId, ids ?? null],
     );
-    if (!r) throw new BadRequestException({ message: 'Rol inexistente', code: 'ROLE_NOT_FOUND' });
-    return r as { id: string; code: string; name: string };
+    if (rows.length !== (ids ? new Set(ids).size : 1)) {
+      throw new BadRequestException({ message: 'Alguno de los grupos no existe en esta empresa', code: 'GROUP_NOT_FOUND' });
+    }
+    return { ids: rows.map((r) => r.id), names: rows.map((r) => r.name) };
   }
 
-  /** ¿Todos los permisos de targetRole están contenidos en los de actorRole? */
-  async covers(db: Db, tenantId: string, actorRoleId: string, targetRoleId: string): Promise<boolean> {
-    const [r] = await db.query(
-      `SELECT NOT EXISTS (
-         SELECT 1 FROM tenant_role_permissions($3, $2) t
-          WHERE true
-            AND NOT EXISTS (SELECT 1 FROM tenant_role_permissions($3, $1) a
-                             WHERE a.permission_id = t.permission_id)
-       ) AS ok`,
-      [actorRoleId, targetRoleId, tenantId],
-    );
-    return r.ok;
+  canAssign(actor: ActorMembership, groupIds: readonly string[]): boolean {
+    return actor.isAdmin || groupIds.every((id) => actor.assignable.includes(id));
   }
 
-  async assertCanAssign(db: Db, tenantId: string, actorRoleId: string, targetRoleId: string) {
-    if (!(await this.covers(db, tenantId, actorRoleId, targetRoleId))) {
+  assertCanAssign(actor: ActorMembership, groupIds: readonly string[]) {
+    if (!this.canAssign(actor, groupIds)) {
       throw new ForbiddenException({
-        message: 'No puedes asignar un rol con más permisos que los tuyos',
-        code: 'ROLE_NOT_ASSIGNABLE',
+        message: 'Tu grupo no te permite agregar o quitar personas de ese grupo',
+        code: 'GROUP_NOT_ASSIGNABLE',
       });
     }
   }
 
-  async assertCanManage(db: Db, tenantId: string, actorRoleId: string, targetRoleId: string) {
-    if (!(await this.covers(db, tenantId, actorRoleId, targetRoleId))) {
+  /** Solo se gestiona a quien está por completo dentro de los grupos que uno puede asignar. */
+  assertCanManage(actor: ActorMembership, targetGroupIds: readonly string[]) {
+    if (!this.canAssign(actor, targetGroupIds)) {
       throw new ForbiddenException({
-        message: 'No puedes gestionar a un usuario con más permisos que los tuyos',
+        message: 'No puedes gestionar a una persona que está en grupos fuera de tu alcance',
         code: 'USER_NOT_MANAGEABLE',
       });
     }
   }
 
-  /** El tenant debe conservar siempre al menos un administrador activo. */
-  async assertNotLastAdmin(db: Db, tenantId: string, userId: string) {
+  /** El tenant debe conservar siempre al menos un administrador activo. Se comprueba tras el cambio. */
+  async assertHasAdmin(db: Db, tenantId: string) {
     const [r] = await db.query(
-      `SELECT count(*)::int AS n
-         FROM tenant_users tu JOIN roles r ON r.id = tu.role_id
-        WHERE tu.tenant_id = $1 AND tu.status = 'active'
-          AND r.code = 'tenant_admin' AND tu.user_id <> $2`,
-      [tenantId, userId],
+      `SELECT EXISTS (SELECT 1 FROM tenant_users tu
+                       WHERE tu.tenant_id = $1 AND tu.status = 'active' AND ${isAdminSql('tu.id')}) AS ok`,
+      [tenantId],
     );
-    if (r.n === 0) {
-      throw new ConflictException({ message: 'El tenant debe conservar al menos un administrador activo', code: 'LAST_ADMIN' });
+    if (!r.ok) {
+      throw new ConflictException({ message: 'La empresa debe conservar al menos un administrador activo', code: 'LAST_ADMIN' });
     }
   }
 }

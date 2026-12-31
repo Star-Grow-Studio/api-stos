@@ -22,6 +22,7 @@ import type { FileMetadata, UploadedFileLike } from '../files/files.types';
 import { AreasService } from './areas.service';
 import { UpdateProjectPhotoDto, UploadProjectPhotoDto } from './dto/project-photo.dto';
 import { ProjectAccessService } from './project-access.service';
+import { ProjectWorkService } from './project-work.service';
 import {
   PROJECT_FILE_TARGET,
   PROJECT_PHOTO_MAX_BYTES,
@@ -39,6 +40,7 @@ export class ProjectPhotosController {
     private readonly files: FilesService,
     private readonly areas: AreasService,
     private readonly access: ProjectAccessService,
+    private readonly work: ProjectWorkService,
   ) {}
 
   private scope(user: AuthUser, projectId: string) {
@@ -71,9 +73,11 @@ export class ProjectPhotosController {
     @CurrentUser() user: AuthUser,
     @ClientIp() ip: string | null,
   ) {
-    await this.access.assertManageable(user, projectId);
+    await this.access.assertCan(user, projectId);
     if (dto.areaId) await this.areas.assertBelongs(tenantOf(user), projectId, dto.areaId);
-    return this.files.upload(this.scope(user, projectId), files ?? [], definedOnly(dto), user, ip);
+    const uploaded = await this.files.upload(this.scope(user, projectId), files ?? [], definedOnly(dto), user, ip);
+    await this.work.recordPhotos(tenantOf(user), projectId, uploaded.length, user);
+    return uploaded;
   }
 
   @Patch(':fileId')
@@ -85,7 +89,7 @@ export class ProjectPhotosController {
     @CurrentUser() user: AuthUser,
     @ClientIp() ip: string | null,
   ) {
-    await this.access.assertManageable(user, projectId);
+    await this.access.assertCan(user, projectId);
     if (dto.areaId) await this.areas.assertBelongs(tenantOf(user), projectId, dto.areaId);
     // Al reasignar el área se descarta la etiqueta de texto de las fotos antiguas.
     const patch = { ...dto, ...(dto.areaId !== undefined ? { area: null } : {}) };
@@ -101,7 +105,7 @@ export class ProjectPhotosController {
     @CurrentUser() user: AuthUser,
     @ClientIp() ip: string | null,
   ) {
-    await this.access.assertManageable(user, projectId);
+    await this.access.assertCan(user, projectId);
     await this.files.remove(this.scope(user, projectId), fileId, user, ip);
   }
 }

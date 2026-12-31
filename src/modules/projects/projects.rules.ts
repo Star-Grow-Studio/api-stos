@@ -1,6 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { ISO_DATE_PATTERN } from './constants/project.constants';
-import type { ProjectChanges, ProjectFields } from './projects.types';
+import type { ProjectChanges, ProjectFields, ProjectView } from './projects.types';
 
 const FIELD_KEYS: readonly (keyof ProjectFields)[] = [
   'code',
@@ -33,6 +33,19 @@ export function assertDateRange(startDate: string, endDate: string): void {
 }
 
 /**
+ * Avance que queda guardado: un número si es manual, `null` si es automático. Un formulario anterior
+ * a este cambio reenvía el avance que muestra; mientras coincida con el calculado, no lo fija.
+ */
+export function nextProgress(
+  current: Pick<ProjectView, 'progress' | 'progressManual'>,
+  patch: { progress?: number | null; progressManual?: boolean },
+): number | null {
+  if (patch.progressManual === false || patch.progress === null) return null;
+  const typed = patch.progressManual || (patch.progress !== undefined && patch.progress !== current.progress);
+  return typed || current.progressManual ? (patch.progress ?? current.progress) : null;
+}
+
+/**
  * Aplica un PATCH parcial sobre el estado actual.
  * `undefined` = no tocar; `null` solo tiene sentido para `description` (la vacía).
  */
@@ -48,7 +61,7 @@ export function mergeProject(
     ownerEmail:
       patch.ownerEmail === undefined ? current.ownerEmail : (patch.ownerEmail as string | null),
     status: (patch.status as ProjectFields['status'] | undefined) ?? current.status,
-    progress: (patch.progress as number | undefined) ?? current.progress,
+    progress: patch.progress === undefined ? current.progress : (patch.progress as number | null),
     startDate: (patch.startDate as string | undefined) ?? current.startDate,
     endDate: (patch.endDate as string | undefined) ?? current.endDate,
     description:

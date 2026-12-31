@@ -11,17 +11,18 @@ import { SettingsModule } from './settings.module-def';
 import { UsersModule } from './users.module-def';
 import { AnyModuleDef } from '../define-module';
 
+/** En este orden se muestran las pantallas al configurar un grupo. */
 export const CATALOG = [
   PlatformModule,
-  UsersModule,
-  SettingsModule,
   ProjectsModule,
   AssignmentsModule,
   EvidenceModule,
-  EmployeesModule,
-  ReportsModule,
-  FeedbackModule,
   RequestsModule,
+  ReportsModule,
+  EmployeesModule,
+  UsersModule,
+  SettingsModule,
+  FeedbackModule,
   AnalyticsModule,
 ] as const;
 

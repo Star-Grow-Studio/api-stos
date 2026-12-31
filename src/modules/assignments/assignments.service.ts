@@ -5,14 +5,17 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { concatMap, mergeMap, type Observable } from 'rxjs';
 import { DataSource, EntityManager } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
 import { tenantOf } from '../../common/auth/tenant-of';
 import { AccessService } from '../access-control/access.service';
+import type { PermissionCode } from '../access-control/catalog';
 import { AuditService } from '../audit/audit.service';
 import { FilesService } from '../files/files.service';
 import type { FileMetadata, FileTarget, UploadedFileLike } from '../files/files.types';
-import { AssignmentEvents } from './assignment-events.service';
+import { canExecuteSql } from './assignable';
+import { AssignmentEvents, type AssignmentEvent } from './assignment-events.service';
 import type { CompleteDto, CreateAssignmentDto, EvidenceDto, LocationDto } from './dto';
 import {
   NOW,
@@ -54,6 +57,8 @@ const EVIDENCE_TARGET: FileTarget = {
 export interface AssignmentView {
   /** Reglas vigentes de la empresa; solo en el detalle. */
   rules?: OperationRules;
+  /** Lo que puede hacer con ella quien la consulta. */
+  actions?: string[];
   id: string;
   code: string;
   title: string;
@@ -130,9 +135,13 @@ const SELECT = `
     LEFT JOIN areas pa ON pa.id = ar.parent_id
    WHERE a.tenant_id = $1`;
 
+/** Las de los proyectos que alcanza (`null` = todos) y las propias. */
+const visibleSql = (reach: string, me: string) =>
+  `(${reach}::uuid[] IS NULL OR a.project_id = ANY(${reach}::uuid[]) OR a.assignee_id = ${me})`;
+
 /**
- * Casos de uso de asignaciones. Con `assignments:read-all` se ven las del tenant; sin él,
- * solo las propias. Ejecutar (tomar, avanzar, fotografiar, completar) es solo del asignado.
+ * Casos de uso de asignaciones. Con `assignments:read-all` se ven las de los proyectos que alcanza
+ * ese permiso; las propias, siempre. Ejecutar (tomar, avanzar, fotografiar, completar) es solo del asignado.
  */
 @Injectable()
 export class AssignmentsService {
@@ -146,40 +155,61 @@ export class AssignmentsService {
     private readonly requestLink: RequestLink,
   ) {}
 
-  async memberFilter(user: AuthUser): Promise<string | null> {
-    const access = await this.access.getAccess(user);
-    return access?.permissions.includes('assignments:read-all') ? null : user.userId;
+  /** Avisos de las asignaciones que puede ver. */
+  async watch(user: AuthUser): Promise<Observable<AssignmentEvent>> {
+    const reach = await this.access.reach(user, 'assignments:read-all');
+    return this.events.watch(tenantOf(user)).pipe(
+      concatMap(async (event) => {
+        if (reach === null || event.assigneeId === user.userId) return [event];
+        if (!reach.length) return [];
+        const [found] = await this.dataSource.query(
+          `SELECT 1 FROM assignments WHERE id = $1 AND project_id = ANY($2::uuid[])`,
+          [event.assignmentId, reach],
+        );
+        return found ? [event] : [];
+      }),
+      mergeMap((events) => events),
+    );
+  }
+
+  /** Cambiarla exige el permiso en su proyecto, no solo verla. */
+  async allowed(user: AuthUser, id: string, permission: PermissionCode): Promise<AssignmentView> {
+    const assignment = await this.get(user, id);
+    await this.access.assertCanOn(user, permission, assignment.projectId);
+    return assignment;
   }
 
   async list(user: AuthUser): Promise<AssignmentView[]> {
     const rows: AssignmentView[] = await this.dataSource.query(
-      `${SELECT} AND ($2::uuid IS NULL OR a.assignee_id = $2) ORDER BY a.number DESC LIMIT 200`,
-      [tenantOf(user), await this.memberFilter(user)],
+      `${SELECT} AND ${visibleSql('$2', '$3')} ORDER BY a.number DESC LIMIT 200`,
+      [tenantOf(user), await this.access.reach(user, 'assignments:read-all'), user.userId],
     );
-    return rows.map(withProgress);
+    const actions = await this.access.actionsBy(user, 'assignments');
+    return rows.map((row) => ({ ...withProgress(row), actions: actions(row.projectId) }));
   }
 
   async get(user: AuthUser, id: string): Promise<AssignmentView> {
     const [row] = await this.dataSource.query(
-      `${SELECT} AND a.id = $2 AND ($3::uuid IS NULL OR a.assignee_id = $3)`,
-      [tenantOf(user), id, await this.memberFilter(user)],
+      `${SELECT} AND a.id = $2 AND ${visibleSql('$3', '$4')}`,
+      [tenantOf(user), id, await this.access.reach(user, 'assignments:read-all'), user.userId],
     );
     if (!row) throw new NotFoundException('Asignación no encontrada');
-    return { ...withProgress(row), rules: await this.rules(user) };
+    const actions = await this.access.actionsBy(user, 'assignments');
+    return { ...withProgress(row), actions: actions(row.projectId), rules: await this.rules(user) };
   }
 
   private rules(user: AuthUser): Promise<OperationRules> {
     return loadRules(this.dataSource, tenantOf(user));
   }
 
-  /** Colaboradores del tenant a quienes se puede asignar trabajo. */
+  /** Personas de la empresa a quienes se puede asignar trabajo. */
   assignees(tenantId: string, userId: string | null = null): Promise<{ userId: string; name: string; email: string }[]> {
     return this.dataSource.query(
       `SELECT u.id AS "userId", trim(concat(u.first_name, ' ', u.last_name)) AS name, u.email
          FROM tenant_users tu
          JOIN users u ON u.id = tu.user_id AND u.status = 'active'
-         JOIN roles r ON r.id = tu.role_id AND r.code = 'employee'
         WHERE tu.tenant_id = $1 AND tu.status = 'active' AND ($2::uuid IS NULL OR u.id = $2)
+          AND ${canExecuteSql('tu')}
         ORDER BY name`,
       [tenantId, userId],
     );
@@ -199,12 +229,14 @@ export class AssignmentsService {
     dto: CreateAssignmentDto,
     ip: string | null,
     operation = NOW,
+    permission: PermissionCode = 'assignments:create',
   ): Promise<AssignmentView> {
     const tenantId = tenantOf(user);
     const existing = await alreadyCreated(this.dataSource, user.userId, operation);
     if (existing) return this.get(user, existing);
+    await this.access.assertCanOn(user, permission, dto.projectId);
     if (!(await this.assignees(tenantId, dto.assigneeId)).length) {
-      throw new BadRequestException('Elige un colaborador activo de la empresa');
+      throw new BadRequestException('Elige un usuario activo de la empresa');
     }
     if (dto.startDate && dto.startDate > dto.dueDate) {
       throw new BadRequestException('La fecha límite no puede ser anterior a la de inicio');
@@ -474,7 +506,7 @@ export class AssignmentsService {
   private async own(user: AuthUser, id: string): Promise<AssignmentView> {
     const assignment = await this.get(user, id);
     if (assignment.assigneeId !== user.userId) {
-      throw new ForbiddenException('Solo el colaborador asignado puede ejecutarla');
+      throw new ForbiddenException('Solo el usuario asignado puede ejecutarla');
     }
     return assignment;
   }

@@ -3,6 +3,8 @@ import { DataSource, EntityManager } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
 import { tenantOf } from '../../common/auth/tenant-of';
 import { AccessService } from '../access-control/access.service';
+import type { PermissionCode } from '../access-control/catalog';
+import { gives, reachOf, type Reach } from '../access-control/project-reach';
 import { AssignmentsService } from '../assignments/assignments.service';
 import { AuditService } from '../audit/audit.service';
 import { FilesService } from '../files/files.service';
@@ -30,6 +32,9 @@ const SELECT = `
     LEFT JOIN assignments g ON g.id = r.assignment_id
    WHERE r.tenant_id = $1`;
 
+/** $2: proyectos que alcanza (`null` = todos); $3: quien consulta. */
+const VISIBLE = `($2::uuid[] IS NULL OR r.project_id = ANY($2) OR r.assignee_id = $3)`;
+
 /** Bandeja interna de solicitudes. */
 @Injectable()
 export class RequestsService {
@@ -43,18 +48,30 @@ export class RequestsService {
   ) {}
 
   async watch(user: AuthUser) {
-    return this.events.watch(tenantOf(user), await this.ownOnly(user));
+    const reach = await this.reach(user);
+    return this.events.watch(tenantOf(user), async (event) => {
+      if (reach === null || event.userIds.includes(user.userId)) return true;
+      if (!reach.length) return false;
+      const [found] = await this.dataSource.query(
+        `SELECT 1 FROM requests WHERE id = $1 AND project_id = ANY($2::uuid[])`,
+        [event.requestId, reach],
+      );
+      return !!found;
+    });
   }
 
   async list(user: AuthUser) {
-    return this.dataSource.query(
-      `${SELECT} AND ($2::uuid IS NULL OR r.assignee_id = $2) ORDER BY r.created_at DESC LIMIT 300`,
-      [tenantOf(user), await this.ownOnly(user)],
+    const rows: { projectId: string }[] = await this.dataSource.query(
+      `${SELECT} AND ${VISIBLE} ORDER BY r.created_at DESC LIMIT 300`,
+      [tenantOf(user), await this.reach(user), user.userId],
     );
+    const actions = await this.access.actionsBy(user, 'requests');
+    return rows.map((row) => ({ ...row, actions: actions(row.projectId) }));
   }
 
   async get(user: AuthUser, id: string) {
     const request = await this.find(user, id);
+    const actions = (await this.access.actionsBy(user, 'requests'))(request.projectId);
     const activities = await this.dataSource.query(
       `SELECT a.id, a.request_id AS "requestId", a.type, a.author_id AS "authorId", a.content, a.metadata,
               a.created_at AS "createdAt",
@@ -64,12 +81,13 @@ export class RequestsService {
          FROM request_activities a LEFT JOIN users u ON u.id = a.author_id
         WHERE a.request_id = $1 AND ($2::boolean OR a.type <> 'internal_note')
         ORDER BY a.created_at DESC`,
-      [id, (await this.ownOnly(user)) === null, request.requesterName],
+      [id, actions.includes('requests:manage'), request.requesterName],
     );
     const photos = await observationPhotos(this.files, tenantOf(user), id);
     const attachments = await this.files.list(attachmentScope(tenantOf(user), id));
     return {
       ...request,
+      actions,
       activities: activities.map((a: { id: string }) => ({ ...a, attachments: photos.get(a.id) ?? [] })),
       attachments: attachments.map((f) => ({
         id: f.id, name: f.fileName, mimeType: f.mimeType, sizeBytes: f.sizeBytes, url: f.url,
@@ -82,7 +100,7 @@ export class RequestsService {
     if ((status === 'REJECTED' || status === 'RESOLVED') && !note) {
       throw new BadRequestException(status === 'REJECTED' ? 'Indica el motivo del rechazo' : 'Describe la solución');
     }
-    const before = await this.find(user, id);
+    const before = await this.allowed(user, id, 'requests:manage');
     if (before.status === status) return this.get(user, id);
     await this.change(user, id, ip, 'request.status_changed', async (tx) => {
       await tx.query(
@@ -105,9 +123,9 @@ export class RequestsService {
   }
 
   async assign(user: AuthUser, id: string, employeeId: string, ip: string | null) {
-    await this.find(user, id);
+    await this.allowed(user, id, 'requests:assign');
     const [employee] = await this.assignments.assignees(tenantOf(user), employeeId);
-    if (!employee) throw new BadRequestException('Elige un colaborador activo de la empresa');
+    if (!employee) throw new BadRequestException('Elige un usuario activo de la empresa');
     await this.change(user, id, ip, 'request.assigned', async (tx) => {
       await tx.query(
         `UPDATE requests SET assignee_id = $2, status = CASE WHEN status = 'RECEIVED' THEN 'ASSIGNED' ELSE status END
@@ -122,7 +140,7 @@ export class RequestsService {
   }
 
   async addActivity(user: AuthUser, id: string, dto: ActivityDto, ip: string | null) {
-    await this.find(user, id);
+    await this.allowed(user, id, 'requests:manage');
     await this.change(user, id, ip, `request.${dto.type}`, async (tx) => {
       await this.activity(tx, id, dto.type, user, dto.content);
     });
@@ -130,7 +148,7 @@ export class RequestsService {
   }
 
   async convert(user: AuthUser, id: string, dto: ConvertDto, ip: string | null) {
-    await this.find(user, id);
+    await this.allowed(user, id, 'requests:convert');
     await this.change(user, id, ip, 'request.converted', async (tx) => {
       // La fila queda bloqueada: dos clics no crean dos asignaciones.
       const [request] = await tx.query(`SELECT * FROM requests WHERE id = $1`, [id]);
@@ -148,6 +166,8 @@ export class RequestsService {
           estimatedMinutes: dto.estimatedMinutes,
         },
         ip,
+        undefined,
+        'requests:convert',
       );
       await tx.query(
         `UPDATE requests
@@ -163,16 +183,22 @@ export class RequestsService {
     return this.get(user, id);
   }
 
-  /** Quien no gestiona solicitudes solo ve las que tiene asignadas, y sin notas internas. */
-  private async ownOnly(user: AuthUser): Promise<string | null> {
-    const access = await this.access.getAccess(user);
-    return access?.permissions.includes('requests:manage') ? null : user.userId;
+  /** Proyectos de los que ve todas las solicitudes; las que tiene a cargo se ven siempre. */
+  private async reach(user: AuthUser): Promise<Reach> {
+    return reachOf(await this.access.grants(user), (g) => gives(g, 'requests:read-all') || gives(g, 'requests:manage'));
+  }
+
+  /** Cambiarla exige el permiso en su proyecto, no solo verla. */
+  private async allowed(user: AuthUser, id: string, permission: PermissionCode) {
+    const request = await this.find(user, id);
+    await this.access.assertCanOn(user, permission, request.projectId);
+    return request;
   }
 
   private async find(user: AuthUser, id: string) {
     const [row] = await this.dataSource.query(
-      `${SELECT} AND r.id = $2 AND ($3::uuid IS NULL OR r.assignee_id = $3)`,
-      [tenantOf(user), id, await this.ownOnly(user)],
+      `${SELECT} AND ${VISIBLE} AND r.id = $4`,
+      [tenantOf(user), await this.reach(user), user.userId, id],
     );
     if (!row) throw new NotFoundException('Solicitud no encontrada');
     return row;

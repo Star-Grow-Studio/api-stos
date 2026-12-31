@@ -12,19 +12,19 @@ export class RecurrentTasksController {
   constructor(private readonly tasks: RecurrentTasksService) {}
 
   @Get()
-  @RequirePermissions('assignments:create')
+  @RequirePermissions('assignments:plan')
   list(@CurrentUser() user: AuthUser) {
     return this.tasks.list(user);
   }
 
   @Post()
-  @RequirePermissions('assignments:create')
+  @RequirePermissions('assignments:plan')
   create(@Body() dto: RecurrentTaskDto, @CurrentUser() user: AuthUser, @ClientIp() ip: string | null) {
     return this.tasks.create(user, dto, ip);
   }
 
   @Put(':id')
-  @RequirePermissions('assignments:create')
+  @RequirePermissions('assignments:plan')
   update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: RecurrentTaskDto,
@@ -35,7 +35,7 @@ export class RecurrentTasksController {
   }
 
   @Patch(':id')
-  @RequirePermissions('assignments:create')
+  @RequirePermissions('assignments:plan')
   setActive(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: RecurrentTaskStatusDto,
@@ -46,21 +46,21 @@ export class RecurrentTasksController {
   }
 
   @Post(':id/duplicate')
-  @RequirePermissions('assignments:create')
+  @RequirePermissions('assignments:plan')
   duplicate(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser, @ClientIp() ip: string | null) {
     return this.tasks.duplicate(user, id, ip);
   }
 
   @Post(':id/generate')
   @HttpCode(200)
-  @RequirePermissions('assignments:create')
+  @RequirePermissions('assignments:plan')
   generate(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
     return this.tasks.generateNow(user, id);
   }
 
   @Delete(':id')
   @HttpCode(204)
-  @RequirePermissions('assignments:create')
+  @RequirePermissions('assignments:plan')
   remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser, @ClientIp() ip: string | null) {
     return this.tasks.remove(user, id, ip);
   }

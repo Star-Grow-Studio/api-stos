@@ -5,7 +5,7 @@ import { DataSource } from 'typeorm';
 import { PushService } from './push.service';
 import { TIME_ZONE, TODAY_SQL } from './today';
 
-/** Resumen de los lunes: la empresa completa para quien la dirige, lo propio para los demás. */
+/** Resumen de los lunes: los proyectos que alcanza quien ve a todo el equipo, lo propio para los demás. */
 @Injectable()
 export class WeeklyDigest {
   constructor(
@@ -23,10 +23,9 @@ export class WeeklyDigest {
                 count(*) FILTER (WHERE a.status IN ('pending', 'in_progress'))::int AS open,
                 count(*) FILTER (WHERE a.status IN ('pending', 'in_progress') AND a.due_date < ${TODAY_SQL})::int AS overdue
            FROM tenant_users tu
-           JOIN roles r ON r.id = tu.role_id
            JOIN tenants t ON t.id = tu.tenant_id AND t.status = 'active'
            JOIN assignments a ON a.tenant_id = tu.tenant_id
-            AND (r.code IN ('tenant_admin', 'team_lead') OR a.assignee_id = tu.user_id)
+            AND (tenant_member_can_on(tu.id, 'assignments:read-all', a.project_id) OR a.assignee_id = tu.user_id)
           WHERE tu.status = 'active'
           GROUP BY tu.tenant_id, tu.user_id`,
       );

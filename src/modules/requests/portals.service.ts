@@ -2,11 +2,15 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { DataSource } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
 import { tenantOf } from '../../common/auth/tenant-of';
+import { AccessService } from '../access-control/access.service';
+import { includes } from '../access-control/project-reach';
 import { AuditService } from '../audit/audit.service';
 import { defaultCategories, type PortalCategory } from './categories';
 import type { PortalDto } from './dto';
 
 export interface Portal {
+  /** Puede cambiarlo quien lo consulta. */
+  configurable?: boolean;
   projectId: string;
   projectName: string;
   projectCode: string;
@@ -34,16 +38,26 @@ export class PortalsService {
   constructor(
     private readonly dataSource: DataSource,
     private readonly audit: AuditService,
+    private readonly access: AccessService,
   ) {}
 
   async list(user: AuthUser): Promise<Portal[]> {
     const tenantId = tenantOf(user);
     await this.ensure(tenantId);
-    return this.dataSource.query(`${SELECT} WHERE o.tenant_id = $1 ORDER BY p.name`, [tenantId]);
+    // Solo los proyectos que alcanza y aquellos en los que tiene una solicitud a cargo.
+    const portals: Portal[] = await this.dataSource.query(
+      `${SELECT} WHERE o.tenant_id = $1 AND ($2::uuid[] IS NULL OR o.project_id = ANY($2) OR EXISTS (
+         SELECT 1 FROM requests r WHERE r.project_id = o.project_id AND r.assignee_id = $3))
+        ORDER BY p.name`,
+      [tenantId, await this.access.reach(user, 'requests:read'), user.userId],
+    );
+    const configures = await this.access.reach(user, 'requests:configure-portal');
+    return portals.map((portal) => ({ ...portal, configurable: includes(configures, portal.projectId) }));
   }
 
   async update(user: AuthUser, projectId: string, dto: PortalDto, ip: string | null): Promise<Portal> {
     const tenantId = tenantOf(user);
+    await this.access.assertCanOn(user, 'requests:configure-portal', projectId);
     await this.ensure(tenantId);
     const [, count] = await this.dataSource.query(
       `UPDATE request_portals

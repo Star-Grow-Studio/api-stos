@@ -18,6 +18,13 @@ export class InvitationsController {
     return this.invitations.list(tenantOf(u));
   }
 
+  /** Trazabilidad: todas las invitaciones, también las aceptadas, vencidas y anuladas. */
+  @Get('tracking')
+  @RequirePermissions('users:read')
+  tracking(@CurrentUser() u: AuthUser) {
+    return this.invitations.tracking(tenantOf(u), u);
+  }
+
   @Post()
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @RequirePermissions('users:create')
@@ -31,6 +38,22 @@ export class InvitationsController {
   @RequirePermissions('users:create')
   resend(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: AuthUser, @ClientIp() ip: string | null) {
     return this.invitations.resend(tenantOf(u), id, u, ip);
+  }
+
+  /** Mientras no hay correo: enlace nuevo para entregarlo a mano. */
+  @Post(':id/link')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @RequirePermissions('users:create')
+  createLink(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: AuthUser, @ClientIp() ip: string | null) {
+    return this.invitations.createLink(tenantOf(u), id, u, ip);
+  }
+
+  @Post(':id/again')
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @RequirePermissions('users:create')
+  inviteAgain(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: AuthUser, @ClientIp() ip: string | null) {
+    return this.invitations.inviteAgain(tenantOf(u), id, u, ip);
   }
 
   @Delete(':id')

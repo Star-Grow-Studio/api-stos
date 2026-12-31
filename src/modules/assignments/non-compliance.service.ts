@@ -75,7 +75,7 @@ export class NonComplianceService {
   }
 
   async register(user: AuthUser, id: string, dto: NonComplianceDto, ip: string | null) {
-    const assignment = await this.assignments.get(user, id);
+    const assignment = await this.assignments.allowed(user, id, 'assignments:reopen');
     if (assignment.status === 'cancelled') throw new ConflictException('La asignación está cancelada');
     await this.dataSource.transaction(async (tx) => {
       await tx.query(
@@ -104,7 +104,7 @@ export class NonComplianceService {
    * límite) y cierra los incumplimientos abiertos, que dan paso a la subsanación.
    */
   async resume(user: AuthUser, id: string, ip: string | null): Promise<AssignmentView> {
-    const assignment = await this.assignments.get(user, id);
+    const assignment = await this.assignments.allowed(user, id, 'assignments:reopen');
     if (assignment.status !== 'stand_by') throw new ConflictException('La asignación no está en espera');
     await this.dataSource.transaction(async (tx) => {
       await tx.query(
@@ -124,8 +124,15 @@ export class NonComplianceService {
     return this.assignments.get(user, id);
   }
 
-  async reopen(user: AuthUser, id: string, dto: ReopenDto, ip: string | null): Promise<AssignmentView> {
-    const assignment = await this.assignments.get(user, id);
+  /** Quien revisa evidencias también la reabre, al pedir correcciones. */
+  async reopen(
+    user: AuthUser,
+    id: string,
+    dto: ReopenDto,
+    ip: string | null,
+    permission: 'assignments:reopen' | 'evidence:review' = 'assignments:reopen',
+  ): Promise<AssignmentView> {
+    const assignment = await this.assignments.allowed(user, id, permission);
     if (dto.dueDate < today()) throw new BadRequestException('La nueva fecha límite no puede estar en el pasado');
     const reopenable =
       assignment.status === 'completed' ||

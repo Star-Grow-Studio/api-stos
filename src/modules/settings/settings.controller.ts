@@ -1,43 +1,16 @@
-import { Body, Controller, Delete, Get, Param, Put } from '@nestjs/common';
+import { Body, Controller, Get, Put } from '@nestjs/common';
 
 import type { AuthUser } from '../../common/auth/auth-user';
 import { CurrentUser } from '../../common/auth/decorators';
 import { tenantOf } from '../../common/auth/tenant-of';
 import { ClientIp } from '../../common/http/client-ip.decorator';
 import { RequirePermissions } from '../access-control/decorators';
-import { AppearanceDto, OperationRulesDto, ReportOptionsDto, RolePermissionsDto, UpdateOrganizationDto } from './dto';
-import { PermissionsService } from './permissions.service';
+import { AppearanceDto, OperationRulesDto, ReportOptionsDto, UpdateOrganizationDto } from './dto';
 import { SettingsService } from './settings.service';
 
 @Controller('settings')
 export class SettingsController {
-  constructor(
-    private readonly settings: SettingsService,
-    private readonly permissions: PermissionsService,
-  ) {}
-
-  @Get('permissions')
-  @RequirePermissions('settings:read')
-  matrix(@CurrentUser() user: AuthUser) {
-    return this.permissions.matrix(user);
-  }
-
-  @Put('permissions/:role')
-  @RequirePermissions('settings:update')
-  savePermissions(
-    @Param('role') role: string,
-    @Body() dto: RolePermissionsDto,
-    @CurrentUser() user: AuthUser,
-    @ClientIp() ip: string | null,
-  ) {
-    return this.permissions.save(user, role, dto.permissions, ip);
-  }
-
-  @Delete('permissions/:role')
-  @RequirePermissions('settings:update')
-  resetPermissions(@Param('role') role: string, @CurrentUser() user: AuthUser, @ClientIp() ip: string | null) {
-    return this.permissions.save(user, role, null, ip);
-  }
+  constructor(private readonly settings: SettingsService) {}
 
   @Get('organization')
   @RequirePermissions('settings:read')

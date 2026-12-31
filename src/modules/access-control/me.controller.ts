@@ -3,6 +3,7 @@ import { DataSource } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
 import { AllowPendingPasswordChange, AuthOnly, CurrentUser } from '../../common/auth/decorators';
 import { AccessService } from './access.service';
+import { groupNamesSql, groupsJsonSql, isAdminSql } from './groups.sql';
 import { PreferencesDto, UpdateProfileDto } from './me.dto';
 import { mergePreferences, sanitizePreferences, type UserPreferences } from './preferences';
 
@@ -28,6 +29,7 @@ interface RoleRow {
   tenantSlug?: string;
   tenantLogoUrl?: string | null;
   joinedAt?: Date;
+  groups?: { id: string; name: string; isAdmin: boolean }[];
 }
 
 @Controller('me')
@@ -60,7 +62,9 @@ export class MeController {
     return {
       ...profile,
       ctx: user.ctx,
+      // En una empresa resume los grupos: su código solo distingue al administrador.
       role: role ? { code: role.code, name: role.name } : null,
+      groups: role?.groups ?? [],
       tenant:
         role?.tenantId != null
           ? { id: role.tenantId, name: role.tenantName, slug: role.tenantSlug, logoUrl: role.tenantLogoUrl }
@@ -136,10 +140,11 @@ export class MeController {
 
     if (user.ctx === 'tenant' && user.tenantId) {
       const [row] = (await this.dataSource.query(
-        `SELECT r.code, r.name, t.id AS "tenantId", t.name AS "tenantName", t.slug AS "tenantSlug",
+        `SELECT CASE WHEN ${isAdminSql('tu.id')} THEN 'tenant_admin' ELSE 'member' END AS code,
+                COALESCE(${groupNamesSql('tu.id')}, 'Sin grupo') AS name, ${groupsJsonSql('tu.id')} AS groups,
+                t.id AS "tenantId", t.name AS "tenantName", t.slug AS "tenantSlug",
                 ts.logo_url AS "tenantLogoUrl", tu.created_at AS "joinedAt"
            FROM tenant_users tu
-           JOIN roles r   ON r.id = tu.role_id
            JOIN tenants t ON t.id = tu.tenant_id
            LEFT JOIN tenant_settings ts ON ts.tenant_id = t.id
           WHERE tu.user_id = $1 AND tu.tenant_id = $2`,

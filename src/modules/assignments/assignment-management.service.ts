@@ -26,12 +26,12 @@ export class AssignmentManagementService {
   ) {}
 
   async update(user: AuthUser, id: string, dto: UpdateAssignmentDto, ip: string | null): Promise<AssignmentView> {
-    const before = await this.assignments.get(user, id);
+    const before = await this.assignments.allowed(user, id, 'assignments:edit');
     // También sin cambios: una cerrada no se edita.
     await this.whileOpen(id, async () => undefined);
     const reassigned = dto.assigneeId !== before.assigneeId;
     const [assignee] = reassigned ? await this.assignments.assignees(tenantOf(user), dto.assigneeId) : [];
-    if (reassigned && !assignee) throw new BadRequestException('Elige un colaborador activo de la empresa');
+    if (reassigned && !assignee) throw new BadRequestException('Elige un usuario activo de la empresa');
     if (dto.dueDate !== before.dueDate && dto.dueDate < today()) {
       throw new BadRequestException('La nueva fecha límite no puede estar en el pasado');
     }
@@ -100,7 +100,7 @@ export class AssignmentManagementService {
   }
 
   async cancel(user: AuthUser, id: string, reason: string, ip: string | null): Promise<AssignmentView> {
-    const assignment = await this.assignments.get(user, id);
+    const assignment = await this.assignments.allowed(user, id, 'assignments:cancel');
     await this.whileOpen(id, async (tx) => {
       await tx.query(`UPDATE assignments SET status = 'cancelled', updated_at = now() WHERE id = $1`, [id]);
       await tx.query(
@@ -115,7 +115,7 @@ export class AssignmentManagementService {
   }
 
   async addTask(user: AuthUser, id: string, title: string, ip: string | null): Promise<AssignmentView> {
-    const assignment = await this.assignments.get(user, id);
+    const assignment = await this.assignments.allowed(user, id, 'assignments:edit');
     await this.whileOpen(id, async (tx) => {
       const [{ total, position }] = await tx.query(
         `SELECT count(*)::int AS total, coalesce(max(position), -1) + 1 AS position
@@ -135,7 +135,7 @@ export class AssignmentManagementService {
   }
 
   async removeTask(user: AuthUser, id: string, taskId: string, ip: string | null): Promise<AssignmentView> {
-    const assignment = await this.assignments.get(user, id);
+    const assignment = await this.assignments.allowed(user, id, 'assignments:edit');
     await this.whileOpen(id, async (tx) => {
       const tasks: { id: string; title: string }[] = await tx.query(
         `SELECT id, title FROM assignment_tasks WHERE assignment_id = $1`,

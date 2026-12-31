@@ -73,12 +73,26 @@ describe('Visibilidad por asignación (e2e)', () => {
     const list = (await http.get(`/api/projects?search=E2E-CL-${run}`).set(as(token)).expect(200)).body.items;
     expect(list.map((p: { id: string }) => p.id)).toEqual([assigned.id]);
     const seen = (await http.get(`/api/projects/${assigned.id}`).set(as(token)).expect(200)).body;
-    expect(seen.canManage).toBe(false);
+    expect(seen.actions).toContain('projects:read');
+    expect(seen.actions).not.toContain('projects:update');
     await http.patch(`/api/projects/${assigned.id}`).set(as(token)).send({ name: 'Cambiado' }).expect(403);
     await http.post('/api/projects').set(as(token)).send({}).expect(403);
     await http.get(url).set(as(token)).expect(403);
 
     await http.put(url).set(as(admin)).send({ userIds: [] }).expect(200);
+    await http.get(`/api/projects/${assigned.id}`).set(as(token)).expect(404);
+
+    // Entrar al equipo da el acceso, que no se quita desde aquí; salir del equipo lo retira.
+    const team = (members: object[]) =>
+      http.put(`/api/projects/${assigned.id}/team`).set(as(admin)).send({ members }).expect(200);
+    await team([{ userId: me.userId, role: 'Residente de obra' }]);
+    const kept = (await http.put(url).set(as(admin)).send({ userIds: [] }).expect(200)).body;
+    expect(kept.find((c: { email: string }) => c.email === email)).toMatchObject({
+      assigned: true,
+      position: 'Residente de obra',
+    });
+    await http.get(`/api/projects/${assigned.id}`).set(as(token)).expect(200);
+    await team([]);
     await http.get(`/api/projects/${assigned.id}`).set(as(token)).expect(404);
   });
 });

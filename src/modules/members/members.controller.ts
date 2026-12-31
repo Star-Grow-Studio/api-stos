@@ -4,7 +4,7 @@ import { CurrentUser } from '../../common/auth/decorators';
 import { tenantOf } from '../../common/auth/tenant-of';
 import { ClientIp } from '../../common/http/client-ip.decorator';
 import { RequirePermissions } from '../access-control/decorators';
-import { ChangeRoleDto, ListMembersDto } from './dto';
+import { ListMembersDto, SetMemberGroupsDto } from './dto';
 import { MembersService } from './members.service';
 
 @Controller('users')
@@ -17,18 +17,11 @@ export class MembersController {
     return this.members.list(tenantOf(u), u, q);
   }
 
-  /** Roles que el usuario actual puede asignar: alimenta el select de la UI. */
-  @Get('roles')
-  @RequirePermissions('users:read')
-  roles(@CurrentUser() u: AuthUser) {
-    return this.members.listAssignableRoles(tenantOf(u), u);
-  }
-
-  @Put(':userId/role')
+  @Put(':userId/groups')
   @RequirePermissions('users:assign-role')
-  changeRole(@Param('userId', ParseUUIDPipe) userId: string, @Body() dto: ChangeRoleDto,
-             @CurrentUser() u: AuthUser, @ClientIp() ip: string | null) {
-    return this.members.changeRole(tenantOf(u), userId, dto.roleCode, u, ip);
+  setGroups(@Param('userId', ParseUUIDPipe) userId: string, @Body() dto: SetMemberGroupsDto,
+            @CurrentUser() u: AuthUser, @ClientIp() ip: string | null) {
+    return this.members.setGroups(tenantOf(u), userId, dto.groupIds, u, ip);
   }
 
   @Post(':userId/deactivate')

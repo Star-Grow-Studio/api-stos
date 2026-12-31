@@ -11,7 +11,8 @@ export class ProjectEntity {
   @Column({ type: 'varchar', length: 200 }) owner!: string;
   @Column({ type: 'varchar', length: 254, nullable: true }) ownerEmail!: string | null;
   @Column({ type: 'varchar', length: 20 }) status!: ProjectStatus;
-  @Column({ type: 'int', default: 0 }) progress!: number;
+  /** `null` = se calcula con el trabajo hecho. */
+  @Column({ type: 'int', nullable: true }) progress!: number | null;
   @Column({ type: 'date' }) startDate!: string;
   @Column({ type: 'date' }) endDate!: string;
   @Column({ type: 'text', nullable: true }) description!: string | null;

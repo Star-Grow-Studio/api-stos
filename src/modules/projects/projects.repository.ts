@@ -1,8 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { escapeLike, WhereBuilder } from '../../common/db-utils';
+import { TODAY_SQL } from '../assignments/today';
+import type { Reach } from '../access-control/project-reach';
 import {
-  ATTENTION_STATUSES,
   PROJECT_SORT_COLUMNS,
   PROJECT_STATUSES,
   type ProjectStatus,
@@ -35,44 +36,66 @@ const FIELD_COLUMNS: Record<keyof ProjectFields, string> = {
  * Las fechas se formatean en SQL: el driver devolvería `Date` (medianoche local) y al
  * serializar a JSON el día cambiaría según la zona horaria.
  */
-const VIEW_COLUMNS = `p.id, p.code, p.name, p.client, p.owner, p.owner_email AS "ownerEmail", p.status, p.progress,
+const VIEW_COLUMNS = `p.id, p.code, p.name, p.client, p.owner, p.owner_email AS "ownerEmail", p.status,
+  COALESCE(p.progress, work.progress) AS progress, p.progress IS NOT NULL AS "progressManual",
+  work.progress AS "progressAuto", work.done AS "workDone", work.total AS "workTotal",
   to_char(p.start_date, 'YYYY-MM-DD') AS "startDate",
   to_char(p.end_date, 'YYYY-MM-DD') AS "endDate",
-  p.description, p.created_at AS "createdAt", p.updated_at AS "updatedAt"`;
+  p.description, p.created_at AS "createdAt", p.updated_at AS "updatedAt",
+  (SELECT count(*)::int FROM project_tasks t WHERE t.project_id = p.id) AS "tasksTotal"`;
+
+/**
+ * El proyecto con su avance calculado: trabajo completado sobre el total, redondeado hacia abajo para
+ * que el 100 % sea solo cuando no falta nada. Sin trabajo, un proyecto completado está al 100 %.
+ */
+const VIEW_SOURCE = `projects p CROSS JOIN LATERAL (
+    SELECT w.done, w.total,
+           CASE WHEN w.total > 0 THEN 100 * w.done / w.total WHEN p.status = 'completed' THEN 100 ELSE 0 END AS progress
+      FROM (SELECT count(*) FILTER (WHERE x.status = 'completed')::int AS done, count(*)::int AS total
+              FROM (SELECT t.status FROM project_tasks t WHERE t.project_id = p.id
+                    UNION ALL
+                    SELECT a.status FROM assignments a
+                     WHERE a.tenant_id = p.tenant_id AND a.project_id = p.id AND a.status <> 'cancelled') x) w
+  ) work`;
+
+/** Trabajo sin cerrar que ya pasó su fecha. Lo que está en espera no cuenta como vencido. */
+const HAS_OVERDUE_WORK = `(
+  EXISTS (SELECT 1 FROM project_tasks t
+           WHERE t.project_id = p.id AND t.status <> 'completed' AND t.due_date < ${TODAY_SQL})
+  OR EXISTS (SELECT 1 FROM assignments a
+              WHERE a.tenant_id = p.tenant_id AND a.project_id = p.id
+                AND a.status IN ('pending', 'in_progress') AND a.due_date < ${TODAY_SQL}))`;
 
 type Db = DataSource | EntityManager;
 
-/** Condición SQL: el usuario tiene acceso asignado al proyecto `p` o trabajo en él. */
-const assignedTo = (param: string) =>
-  `(EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = ${param})
-    OR EXISTS (SELECT 1 FROM assignments a WHERE a.project_id = p.id AND a.assignee_id = ${param}
-                AND a.status <> 'cancelled'))`;
+/** Condición SQL: el proyecto `p` está entre los que alcanza quien consulta. */
+const withinReach = (param: string) => `p.id = ANY(${param}::uuid[])`;
 
 /**
  * Acceso a datos de proyectos. Solo SQL parametrizado; no contiene reglas de negocio.
  * Toda consulta filtra por `tenant_id` y excluye archivados.
- * `memberId` limita además a los proyectos asignados a ese usuario (`null` = todos).
+ * `reach` limita además a los proyectos que alcanza quien consulta (`null` = todos).
  */
 @Injectable()
 export class ProjectsRepository {
   constructor(private readonly dataSource: DataSource) {}
 
-  async list(tenantId: string, query: ListProjectsDto, memberId: string | null): Promise<Page<ProjectView>> {
+  async list(tenantId: string, query: ListProjectsDto, reach: Reach): Promise<Page<ProjectView>> {
     const filters = new WhereBuilder();
-    this.addFilters(filters, tenantId, query, memberId);
+    this.addFilters(filters, tenantId, query, reach);
     const [{ total }] = await this.dataSource.query(
       `SELECT count(*)::int AS total FROM projects p ${filters.sql}`,
       filters.params,
     );
 
     const where = new WhereBuilder();
-    this.addFilters(where, tenantId, query, memberId);
+    this.addFilters(where, tenantId, query, reach);
     const limit = where.push(query.limit);
     const offset = where.push(query.offset);
     const direction = query.sortDir === 'asc' ? 'ASC' : 'DESC';
     const items: ProjectView[] = await this.dataSource.query(
       `SELECT ${VIEW_COLUMNS}
-         FROM projects p
+         FROM ${VIEW_SOURCE}
          ${where.sql}
         ORDER BY ${PROJECT_SORT_COLUMNS[query.sortBy]} ${direction}, p.id ${direction}
         LIMIT ${limit} OFFSET ${offset}`,
@@ -84,7 +107,7 @@ export class ProjectsRepository {
   async findById(tenantId: string, id: string, db: Db = this.dataSource): Promise<ProjectView | null> {
     const [project] = await db.query(
       `SELECT ${VIEW_COLUMNS}
-         FROM projects p
+         FROM ${VIEW_SOURCE}
         WHERE p.id = $1 AND p.tenant_id = $2 AND p.archived_at IS NULL`,
       [id, tenantId],
     );
@@ -95,7 +118,7 @@ export class ProjectsRepository {
   async lockById(tx: EntityManager, tenantId: string, id: string): Promise<ProjectView | null> {
     const [project] = await tx.query(
       `SELECT ${VIEW_COLUMNS}
-         FROM projects p
+         FROM ${VIEW_SOURCE}
         WHERE p.id = $1 AND p.tenant_id = $2 AND p.archived_at IS NULL
         FOR UPDATE OF p`,
       [id, tenantId],
@@ -126,6 +149,13 @@ export class ProjectsRepository {
     return row.id as string;
   }
 
+  async addMember(tx: EntityManager, tenantId: string, id: string, userId: string): Promise<void> {
+    await tx.query(
+      `INSERT INTO project_members (project_id, user_id, tenant_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+      [id, userId, tenantId],
+    );
+  }
+
   async update(tx: EntityManager, tenantId: string, id: string, changes: ProjectChanges): Promise<void> {
     const assignments: string[] = [];
     const values: unknown[] = [];
@@ -154,14 +184,15 @@ export class ProjectsRepository {
     return rows[0].archivedAt;
   }
 
-  async summary(tenantId: string, memberId: string | null): Promise<ProjectsSummary> {
-    const rows: { status: ProjectStatus; count: number }[] = await this.dataSource.query(
-      `SELECT status, count(*)::int AS count
+  async summary(tenantId: string, reach: Reach): Promise<ProjectsSummary> {
+    const rows: { status: ProjectStatus; count: number; overdue: number }[] = await this.dataSource.query(
+      `SELECT status, count(*)::int AS count,
+              count(*) FILTER (WHERE status IN ('not_started', 'in_progress') AND ${HAS_OVERDUE_WORK})::int AS overdue
          FROM projects p
         WHERE tenant_id = $1 AND archived_at IS NULL
-          AND ($2::uuid IS NULL OR ${assignedTo('$2')})
+          AND ($2::uuid[] IS NULL OR ${withinReach('$2')})
         GROUP BY status`,
-      [tenantId, memberId],
+      [tenantId, reach],
     );
     const byStatus = Object.fromEntries(PROJECT_STATUSES.map((s) => [s, 0])) as ProjectsSummary['byStatus'];
     for (const row of rows) byStatus[row.status] = row.count;
@@ -172,21 +203,21 @@ export class ProjectsRepository {
       total,
       completed,
       completedPercentage: total ? Math.round((completed / total) * 100) : 0,
-      attention: ATTENTION_STATUSES.reduce((sum, s) => sum + byStatus[s], 0),
+      attention: rows.reduce((sum, row) => sum + row.overdue, 0),
       byStatus,
     };
   }
 
-  async facets(tenantId: string, memberId: string | null): Promise<ProjectsFacets> {
+  async facets(tenantId: string, reach: Reach): Promise<ProjectsFacets> {
     const [clients, owners]: { value: string }[][] = await Promise.all(
       (['client', 'owner'] as const).map((column) =>
         this.dataSource.query(
           `SELECT DISTINCT ${column} AS value
              FROM projects p
             WHERE tenant_id = $1 AND archived_at IS NULL
-              AND ($2::uuid IS NULL OR ${assignedTo('$2')})
+              AND ($2::uuid[] IS NULL OR ${withinReach('$2')})
             ORDER BY ${column}`,
-          [tenantId, memberId],
+          [tenantId, reach],
         ),
       ),
     );
@@ -216,9 +247,9 @@ export class ProjectsRepository {
     return tenant ?? null;
   }
 
-  private addFilters(where: WhereBuilder, tenantId: string, query: ListProjectsDto, memberId: string | null): void {
+  private addFilters(where: WhereBuilder, tenantId: string, query: ListProjectsDto, reach: Reach): void {
     where.add((p) => `(p.tenant_id = ${p} AND p.archived_at IS NULL)`, tenantId);
-    if (memberId) where.add(assignedTo, memberId);
+    if (reach) where.add(withinReach, reach);
     if (query.status) where.add((p) => `p.status = ${p}`, query.status);
     if (query.client?.trim()) where.add((p) => `lower(p.client) = lower(${p})`, query.client.trim());
     if (query.owner?.trim()) where.add((p) => `lower(p.owner) = lower(${p})`, query.owner.trim());

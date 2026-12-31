@@ -3,7 +3,7 @@ import type { AuthUser } from '../../common/auth/auth-user';
 import { CurrentUser } from '../../common/auth/decorators';
 import { tenantOf } from '../../common/auth/tenant-of';
 import { ClientIp } from '../../common/http/client-ip.decorator';
-import { RequirePermissions } from '../access-control/decorators';
+import { RequireAnyPermission, RequirePermissions } from '../access-control/decorators';
 import { AssignmentsService } from '../assignments/assignments.service';
 import { ActivityDto, AssignRequestDto, ChangeStatusDto, ConvertDto, PortalDto } from './dto';
 import { PortalsService } from './portals.service';
@@ -36,7 +36,7 @@ export class RequestsController {
   }
 
   @Put('portals/:projectId')
-  @RequirePermissions('requests:manage')
+  @RequirePermissions('requests:configure-portal')
   updatePortal(
     @Param('projectId', ParseUUIDPipe) projectId: string,
     @Body() dto: PortalDto,
@@ -47,7 +47,7 @@ export class RequestsController {
   }
 
   @Get('assignees')
-  @RequirePermissions('requests:manage')
+  @RequireAnyPermission('requests:assign', 'requests:convert')
   assignees(@CurrentUser() user: AuthUser) {
     return this.assignments.assignees(tenantOf(user));
   }
@@ -70,7 +70,7 @@ export class RequestsController {
   }
 
   @Patch(':id/assignee')
-  @RequirePermissions('requests:manage')
+  @RequirePermissions('requests:assign')
   assign(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: AssignRequestDto,

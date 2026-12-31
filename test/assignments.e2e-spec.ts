@@ -7,6 +7,7 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import { joinDemo } from './demo-groups';
 import { forgetNotifications, useDefaultRules } from './demo-rules';
 import { RecurrentTasksService } from '../src/modules/assignments/recurrent-tasks.service';
 import { NonComplianceService } from '../src/modules/assignments/non-compliance.service';
@@ -65,11 +66,7 @@ describe('Asignaciones (e2e)', () => {
       `INSERT INTO users (email, password_hash, first_name, last_name) VALUES ($1, $2, 'Segundo', 'E2E') RETURNING id`,
       [otherEmail, await argon2.hash('Dev12345!')],
     );
-    await db.query(
-      `INSERT INTO tenant_users (tenant_id, user_id, role_id)
-       SELECT t.id, $1, r.id FROM tenants t, roles r WHERE t.slug = 'demo' AND r.code = 'employee'`,
-      [otherId],
-    );
+    await joinDemo(db, otherId, 'Colaboradores');
     otherEmployeeId = otherId;
     projectId = (
       await http
@@ -280,7 +277,7 @@ describe('Asignaciones (e2e)', () => {
   it('una asignación no cumplida queda en espera hasta reanudarla', async () => {
     const created = (
       await http.post('/api/assignments').set(as(admin)).send({ ...body(), tasks: ['Revisar'] }).expect(201)
-    ).body as typeof assignment & { assigneeId: string; dueDate: string; priority: string };
+    ).body as typeof assignment & { title: string; assigneeId: string; dueDate: string; priority: string };
     const url = `/api/assignments/${created.id}`;
     await http.post(`${url}/start`).set(as(employee)).expect(200);
 
@@ -381,8 +378,12 @@ describe('Asignaciones (e2e)', () => {
     const created = (await http.post(url).set(as(admin)).send(task).expect(201)).body;
     expect(created).toMatchObject({ configured: true, todayAssignment: null });
 
+    // Al arrancar crea la que falta; la revisión de cada hora no la repite.
     const job = app.get(RecurrentTasksService);
-    await job.generateDue();
+    await job.onApplicationBootstrap();
+    const row = async () =>
+      (await http.get(url).set(as(admin)).expect(200)).body.find((t: { id: string }) => t.id === created.id);
+    expect((await row()).todayAssignment).not.toBeNull();
     await job.generateDue();
     const generate = () => http.post(`${url}/${created.id}/generate`).set(as(admin)).expect(200);
     const first = (await generate()).body;

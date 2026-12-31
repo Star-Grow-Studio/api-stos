@@ -5,9 +5,16 @@ import { DataSource } from 'typeorm';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import { joinDemo } from './demo-groups';
 
 const DEV_PASSWORD = 'Dev12345!';
 const PEOPLE = { employee: 'panel.empleado@demo.local', owner: 'panel.responsable@demo.local' };
+
+const GROUPS: Record<string, string> = {
+  team_lead: 'Líderes de equipo',
+  employee: 'Colaboradores',
+  owner: 'Responsables de proyecto',
+};
 
 describe('Panel (e2e)', () => {
   let app: INestApplication;
@@ -44,11 +51,7 @@ describe('Panel (e2e)', () => {
         `INSERT INTO users (email, password_hash, first_name, last_name) VALUES ($1, $2, 'Panel', 'E2E') RETURNING id`,
         [email, hash],
       );
-      await db.query(
-        `INSERT INTO tenant_users (tenant_id, user_id, role_id)
-         SELECT t.id, $1, r.id FROM tenants t, roles r WHERE t.slug = 'demo' AND r.code = $2`,
-        [id, role],
-      );
+      await joinDemo(db, id, GROUPS[role]!);
       tokens[role] = await login(email);
     }
     tokens.admin = await login('admin@demo.local');
@@ -62,7 +65,11 @@ describe('Panel (e2e)', () => {
   it('cada rol recibe solo lo suyo', async () => {
     const admin = await panel('admin');
     expect(admin.scope).toBe('tenant');
-    expect(admin.summary.activeCollaborators).toBeGreaterThan(0);
+    const [{ n }] = await db.query(
+      `SELECT count(*)::int AS n FROM tenant_users tu JOIN users u ON u.id = tu.user_id AND u.status = 'active'
+        WHERE tu.status = 'active' AND tu.tenant_id = (SELECT id FROM tenants WHERE slug = 'demo')`,
+    );
+    expect(admin.summary.activeCollaborators).toBe(n);
     expect(admin.analytics.productivity.points).toHaveLength(8);
     expect(admin.analytics.compliance).toMatchObject({
       onTime: expect.any(Number),
@@ -129,6 +136,7 @@ describe('Panel (e2e)', () => {
     const all = await panel('admin', query);
     expect(all.summary).toMatchObject({
       pendingAssignments: 1, runningAssignments: 1, completedAssignments: 1, overdueAssignments: 1,
+      overduePending: 1, standByAssignments: 0,
     });
     expect(all.analytics.recentAssignments).toHaveLength(3);
     expect(all.analytics.recentAssignments).toContainEqual(

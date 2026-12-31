@@ -1,3 +1,4 @@
+import { groupNamesSql } from '../access-control/groups.sql';
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
@@ -35,6 +36,9 @@ export interface FeedbackPost extends FeedbackReply {
  * quienes pueden crear asignaciones. No se edita ni se borra. Si nació de una novedad, reúne
  * también lo que el solicitante observa desde el portal.
  */
+/** Basta uno para comentar en una asignación ajena. */
+const MANAGES = ['assignments:create', 'assignments:edit', 'assignments:reopen', 'assignments:cancel'];
+
 @Injectable()
 export class AssignmentFeedbackService {
   constructor(
@@ -53,12 +57,11 @@ export class AssignmentFeedbackService {
     await this.assignments.get(user, assignmentId);
     const rows: (FeedbackPost & { parentId: string | null })[] = await this.dataSource.query(
       `SELECT f.id, f.parent_id AS "parentId", f.category, f.comment, f.created_at AS "createdAt",
-              trim(concat(u.first_name, ' ', u.last_name)) AS "authorName", r.name AS "authorRole"
+              trim(concat(u.first_name, ' ', u.last_name)) AS "authorName", ${groupNamesSql('tu.id')} AS "authorRole"
          FROM assignment_feedback f
          JOIN assignments a ON a.id = f.assignment_id
          JOIN users u ON u.id = f.author_id
          LEFT JOIN tenant_users tu ON tu.tenant_id = a.tenant_id AND tu.user_id = f.author_id
-         LEFT JOIN roles r ON r.id = tu.role_id
         WHERE f.assignment_id = $1
         ORDER BY f.created_at`,
       [assignmentId],
@@ -82,14 +85,13 @@ export class AssignmentFeedbackService {
               CASE WHEN o.type = 'client_observation' THEN q.requester_name
                    ELSE trim(concat(u.first_name, ' ', u.last_name)) END AS "authorName",
               CASE WHEN o.type = 'client_observation' THEN coalesce(q.requester_email, q.requester_phone)
-              END AS "authorContact", r.name AS "authorRole"
+              END AS "authorContact", ${groupNamesSql('tu.id')} AS "authorRole"
          FROM requests q
          JOIN request_activities o ON o.request_id = q.id
           AND (o.type = 'client_observation'
                OR (o.type = 'public_response' AND o.metadata->>'observationId' IS NOT NULL))
          LEFT JOIN users u ON u.id = o.author_id
          LEFT JOIN tenant_users tu ON tu.tenant_id = q.tenant_id AND tu.user_id = o.author_id
-         LEFT JOIN roles r ON r.id = tu.role_id
         WHERE q.assignment_id = $1 AND q.tenant_id = $2
         ORDER BY o.created_at`,
       [assignmentId, tenantId],
@@ -119,8 +121,8 @@ export class AssignmentFeedbackService {
     if (await alreadyApplied(this.dataSource, user.userId, assignmentId, operation)) return this.list(user, assignmentId);
     const assignment = await this.assignments.get(user, assignmentId);
     const isAssignee = assignment.assigneeId === user.userId;
-    if (!isAssignee && !(await this.access.getAccess(user))?.permissions.includes('assignments:create')) {
-      throw new ForbiddenException('Solo el colaborador asignado o un administrador pueden publicar');
+    if (!isAssignee && !assignment.actions?.some((code) => MANAGES.includes(code))) {
+      throw new ForbiddenException('Solo comenta el usuario asignado o quien gestiona la asignación');
     }
 
     const action = entry.parentId ? 'assignment.feedback_replied' : 'assignment.feedback_posted';

@@ -144,6 +144,40 @@ export class FilesService {
     }
   }
 
+  /** Para colecciones de un solo archivo: guarda el nuevo y borra el anterior. */
+  async replace(
+    scope: Scope,
+    file: UploadedFileLike,
+    actor: { userId: string | null },
+    ip: string | null,
+  ): Promise<FileView> {
+    let cleanup = async () => {};
+    const [view] = await this.upload(scope, [file], {}, actor, ip, async (tx) => {
+      cleanup = await this.clear(scope, tx);
+    });
+    await cleanup();
+    return view;
+  }
+
+  /**
+   * Quita las filas de la colección dentro de `tx`. Devuelve la función que borra los archivos
+   * del almacenamiento: llamarla solo con la transacción ya confirmada.
+   */
+  async clear(scope: Scope, tx: EntityManager): Promise<() => Promise<void>> {
+    const rows = await this.repository.list(
+      tx, scope.tenantId, scope.target.entityType, scope.entityId, scope.collection,
+    );
+    for (const row of rows) await this.repository.remove(tx, row.id);
+    return async () => {
+      await Promise.all(rows.map((row) => this.discard(row.storageKey)));
+    };
+  }
+
+  /** URL firmada de un archivo cuyo acceso ya se comprobó. */
+  urlOf(fileId: string): string {
+    return this.signer.sign(fileId);
+  }
+
   async updateMetadata(
     scope: Scope,
     fileId: string,

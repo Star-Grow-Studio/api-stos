@@ -1,3 +1,4 @@
+import { canSql } from '../access-control/groups.sql';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { DataSource } from 'typeorm';
@@ -58,8 +59,7 @@ export class ReportScheduler {
     const admins: { id: string }[] = await this.dataSource.query(
       `SELECT u.id FROM tenant_users tu
          JOIN users u ON u.id = tu.user_id AND u.status = 'active'
-         JOIN roles r ON r.id = tu.role_id AND r.code = 'tenant_admin'
-        WHERE tu.tenant_id = $1 AND tu.status = 'active' ORDER BY u.created_at, u.id`,
+        WHERE tu.tenant_id = $1 AND tu.status = 'active' AND ${canSql('tu.id', 'reports:export')} ORDER BY u.created_at, u.id`,
       [tenantId],
     );
     if (!admins[0]) return 0;

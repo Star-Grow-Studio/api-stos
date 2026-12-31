@@ -1,9 +1,11 @@
-import { Injectable } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { ForbiddenException, Injectable } from '@nestjs/common';
+import { DataSource, EntityManager } from 'typeorm';
 import { AuthUser } from '../../common/auth/auth-user';
+import { tenantOf } from '../../common/auth/tenant-of';
+import { gives, includes, reachOf, union, type Grants, type Reach } from './project-reach';
 
 export interface EffectiveAccess {
-  permissions: string[]; // rol ∩ plan (los :access solo si el plan incluye el módulo)
+  permissions: string[]; // grupos ∩ plan (los :access solo si el plan incluye el módulo)
   modules: string[];     // códigos de módulos incluidos en el plan del tenant
 }
 
@@ -32,7 +34,59 @@ export class AccessService {
     return value;
   }
 
-  // ---- Invalidación: llamar cuando cambie un rol, un plan, un estado, etc. ----
+  // ---- Alcance por proyecto. Sin caché: cambia también al asignar un proyecto. ----
+  async grants(user: AuthUser, db: Pick<EntityManager, 'query'> = this.dataSource): Promise<Grants> {
+    const [row] = await db.query(
+      `SELECT coalesce((SELECT json_agg(json_build_object(
+                  'isAdmin', g.is_admin, 'allProjects', g.all_projects, 'permissions', g.permissions,
+                  'projectIds', ARRAY(SELECT x.project_id FROM permission_group_projects x WHERE x.group_id = g.id)))
+                  FROM permission_group_members m JOIN permission_groups g ON g.id = m.group_id
+                 WHERE m.tenant_user_id = tu.id), '[]') AS groups,
+              ARRAY(SELECT pm.project_id FROM project_members pm
+                     WHERE pm.tenant_id = tu.tenant_id AND pm.user_id = tu.user_id) AS assigned
+         FROM tenant_users tu
+        WHERE tu.tenant_id = $1 AND tu.user_id = $2 AND tu.status = 'active'`,
+      [tenantOf(user), user.userId],
+    );
+    return row ?? { groups: [], assigned: [] };
+  }
+
+  /** Proyectos en los que tiene el permiso. */
+  async reach(user: AuthUser, code: string): Promise<Reach> {
+    return reachOf(await this.grants(user), (group) => gives(group, code));
+  }
+
+  /** Proyectos que puede consultar: también aquellos en los que tiene trabajo. */
+  async visibleProjects(user: AuthUser): Promise<Reach> {
+    const reach = await this.reach(user, 'projects:read');
+    if (reach === null) return null;
+    const own: { id: string }[] = await this.dataSource.query(
+      `SELECT DISTINCT project_id AS id FROM assignments
+        WHERE tenant_id = $1 AND assignee_id = $2 AND status <> 'cancelled'`,
+      [tenantOf(user), user.userId],
+    );
+    return union(reach, own.map(({ id }) => id));
+  }
+
+  /** Para cada proyecto, las acciones de un módulo que puede hacer en él. */
+  async actionsBy(user: AuthUser, module: string): Promise<(projectId: string | null) => string[]> {
+    const [access, grants] = await Promise.all([this.getAccess(user), this.grants(user)]);
+    const actions = (access?.permissions ?? [])
+      .filter((code) => code.startsWith(`${module}:`))
+      .map((code) => ({ code, reach: reachOf(grants, (group) => gives(group, code)) }));
+    return (projectId) => actions.filter(({ reach }) => includes(reach, projectId)).map(({ code }) => code);
+  }
+
+  async assertCanOn(user: AuthUser, code: string, projectId: string): Promise<void> {
+    if (!includes(await this.reach(user, code), projectId)) {
+      throw new ForbiddenException({
+        message: 'Tu grupo no te permite hacer esto en este proyecto',
+        code: 'PROJECT_OUT_OF_REACH',
+      });
+    }
+  }
+
+  // ---- Invalidación: llamar cuando cambie un grupo, un plan, un estado, etc. ----
   invalidateUser(userId: string) {
     for (const k of this.cache.keys()) if (k.startsWith(`${userId}|`)) this.cache.delete(k);
   }
@@ -46,11 +100,10 @@ export class AccessService {
   // ---- Consultas ----
   private async loadTenant(userId: string, tenantId: string): Promise<EffectiveAccess | null> {
     const [membership] = await this.dataSource.query(
-      `SELECT t.plan_id AS "planId", tu.role_id AS "roleId"
+      `SELECT t.plan_id AS "planId", tu.id AS "memberId"
          FROM tenant_users tu
          JOIN users u   ON u.id = tu.user_id AND u.status = 'active'
          JOIN tenants t ON t.id = tu.tenant_id AND t.status = 'active'
-         JOIN roles r   ON r.id = tu.role_id AND r.is_active
         WHERE tu.user_id = $1 AND tu.tenant_id = $2 AND tu.status = 'active'`,
       [userId, tenantId],
     );
@@ -65,14 +118,14 @@ export class AccessService {
       ),
       this.dataSource.query(
         `SELECT DISTINCT p.code
-           FROM tenant_role_permissions($3, $1) rp
+           FROM tenant_member_permissions($1) rp
            JOIN permissions p ON p.id = rp.permission_id AND p.is_active AND p.scope = 'tenant'
           WHERE (
               p.type = 'action'
               OR EXISTS (SELECT 1 FROM plan_modules pm
                           WHERE pm.plan_id = $2 AND pm.module_id = p.module_id)
             )`,
-        [membership.roleId, membership.planId, tenantId],
+        [membership.memberId, membership.planId],
       ),
     ]);
 

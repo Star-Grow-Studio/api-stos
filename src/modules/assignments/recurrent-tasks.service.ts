@@ -1,9 +1,11 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, type OnApplicationBootstrap } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { DataSource, EntityManager } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
 import { tenantOf } from '../../common/auth/tenant-of';
+import { AccessService } from '../access-control/access.service';
 import { AuditService } from '../audit/audit.service';
+import { canExecuteSql } from './assignable';
 import { AssignmentsService, type AssignmentView } from './assignments.service';
 import type { RecurrentTaskDto } from './dto';
 import { TIME_ZONE, TODAY_SQL, today } from './today';
@@ -33,8 +35,8 @@ const READY = `
   p.archived_at IS NULL AND p.latitude IS NOT NULL AND EXISTS (
     SELECT 1 FROM tenant_users tu
       JOIN users m ON m.id = tu.user_id AND m.status = 'active'
-      JOIN roles ro ON ro.id = tu.role_id AND ro.code = 'employee'
-     WHERE tu.tenant_id = r.tenant_id AND tu.user_id = r.assignee_id AND tu.status = 'active')`;
+     WHERE tu.tenant_id = r.tenant_id AND tu.user_id = r.assignee_id AND tu.status = 'active'
+       AND ${canExecuteSql('tu')})`;
 
 const SELECT = `
   SELECT r.id, r.project_id AS "projectId", p.name AS "projectName", r.area_id AS "areaId", a.name AS "areaName",
@@ -49,25 +51,33 @@ const SELECT = `
     JOIN projects p ON p.id = r.project_id AND p.archived_at IS NULL
     JOIN users u ON u.id = r.assignee_id
     LEFT JOIN areas a ON a.id = r.area_id
-   WHERE r.tenant_id = $1`;
+   WHERE r.tenant_id = $1 AND ($2::uuid[] IS NULL OR r.project_id = ANY($2))`;
 
 /** Programaciones que generan una asignación el día que les corresponde. */
 @Injectable()
-export class RecurrentTasksService {
+export class RecurrentTasksService implements OnApplicationBootstrap {
   private readonly logger = new Logger(RecurrentTasksService.name);
 
   constructor(
     private readonly dataSource: DataSource,
     private readonly assignments: AssignmentsService,
     private readonly audit: AuditService,
+    private readonly access: AccessService,
   ) {}
 
-  list(user: AuthUser): Promise<RecurrentTaskView[]> {
-    return this.dataSource.query(`${SELECT} ORDER BY r.created_at DESC LIMIT 200`, [tenantOf(user)]);
+  async list(user: AuthUser): Promise<RecurrentTaskView[]> {
+    return this.dataSource.query(`${SELECT} ORDER BY r.created_at DESC LIMIT 200`, [
+      tenantOf(user),
+      await this.access.reach(user, 'assignments:plan'),
+    ]);
   }
 
   async get(user: AuthUser, id: string): Promise<RecurrentTaskView> {
-    const [row] = await this.dataSource.query(`${SELECT} AND r.id = $2`, [tenantOf(user), id]);
+    const [row] = await this.dataSource.query(`${SELECT} AND r.id = $3`, [
+      tenantOf(user),
+      await this.access.reach(user, 'assignments:plan'),
+      id,
+    ]);
     if (!row) throw new NotFoundException('Tarea programada no encontrada');
     return row;
   }
@@ -152,6 +162,16 @@ export class RecurrentTasksService {
     return this.assignments.get(user, assignmentId);
   }
 
+  /** Al arrancar se pone al día: si estuvo apagado en el cambio de hora, no espera al siguiente. */
+  async onApplicationBootstrap(): Promise<void> {
+    try {
+      await this.generateDue();
+    } catch (error) {
+      // No debe impedir que la API arranque; se reintenta cada hora.
+      this.logger.error('No se revisaron las tareas programadas al arrancar', error instanceof Error ? error.stack : error);
+    }
+  }
+
   /** Cada hora crea lo que toca hoy y aún no existe; repetirlo no duplica. */
   @Cron(CronExpression.EVERY_HOUR, { timeZone: TIME_ZONE })
   async generateDue(): Promise<number> {
@@ -231,13 +251,14 @@ export class RecurrentTasksService {
   private async validate(user: AuthUser, dto: RecurrentTaskDto): Promise<void> {
     const tenantId = tenantOf(user);
     if (!(await this.assignments.assignees(tenantId, dto.assigneeId)).length) {
-      throw new BadRequestException('Elige un colaborador activo de la empresa');
+      throw new BadRequestException('Elige un usuario activo de la empresa');
     }
     const [project] = await this.dataSource.query(
       `SELECT latitude FROM projects WHERE id = $1 AND tenant_id = $2 AND archived_at IS NULL`,
       [dto.projectId, tenantId],
     );
     if (!project) throw new BadRequestException('El proyecto no existe');
+    await this.access.assertCanOn(user, 'assignments:plan', dto.projectId);
     if (project.latitude === null) {
       throw new BadRequestException('Define la ubicación del proyecto antes de programar trabajo');
     }

@@ -3,6 +3,7 @@ import { DataSource } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
 import { tenantOf } from '../../common/auth/tenant-of';
 import { AccessService } from '../access-control/access.service';
+import { gives, intersection, reachOf, union, type Reach } from '../access-control/project-reach';
 import { AuditService } from '../audit/audit.service';
 import { FilesService } from '../files/files.service';
 import { AssignmentsService } from './assignments.service';
@@ -47,8 +48,8 @@ const SELECT = `
    WHERE a.tenant_id = $1`;
 
 /**
- * Evidencias agrupadas por asignación. Con `assignments:read-all` se ven todas; quien ejecuta
- * labores ve solo las suyas; quien solo consulta, las de sus proyectos.
+ * Evidencias agrupadas por asignación. Quien ejecuta labores ve las suyas; quien consulta o ve las
+ * asignaciones del equipo, las de los proyectos que alcanza.
  */
 @Injectable()
 export class EvidenceService {
@@ -63,27 +64,31 @@ export class EvidenceService {
 
   async list(user: AuthUser) {
     const rows = await this.query(user);
-    return Promise.all(rows.map((row) => this.view(user, row)));
+    const actions = await this.access.actionsBy(user, 'evidence');
+    return Promise.all(
+      rows.map(async (row) => ({ ...(await this.view(user, row)), actions: actions(row.projectId as string) })),
+    );
   }
 
   async get(user: AuthUser, id: string) {
     const [row] = await this.query(user, id);
     if (!row) throw new NotFoundException('Evidencia no encontrada');
-    return this.view(user, row);
+    const actions = await this.access.actionsBy(user, 'evidence');
+    return { ...(await this.view(user, row)), actions: actions(row.projectId as string) };
   }
 
   async approve(user: AuthUser, id: string, ip: string | null) {
-    await this.get(user, id);
+    await this.reviewed(user, id);
     await this.saveReview(user, id, 'approved', null, null, ip);
     return this.get(user, id);
   }
 
   /** Si la labor ya estaba cerrada se reabre, para que se puedan tomar las fotos nuevas. */
   async requestCorrections(user: AuthUser, id: string, dto: CorrectionsDto, ip: string | null) {
-    const evidence = await this.get(user, id);
+    const evidence = await this.reviewed(user, id);
     const dueDate = dto.dueDate ?? today();
     if (evidence.assignmentStatus === 'completed') {
-      await this.nonCompliance.reopen(user, id, { reason: dto.reason, dueDate }, ip);
+      await this.nonCompliance.reopen(user, id, { reason: dto.reason, dueDate }, ip, 'evidence:review');
     }
     await this.saveReview(user, id, 'rejected', dto.reason, dto.dueDate ?? null, ip);
     return this.get(user, id);
@@ -98,16 +103,28 @@ export class EvidenceService {
     return this.get(user, id);
   }
 
+  /** Proyectos de los que ve las evidencias de todos; las propias se ven siempre. */
+  private async reach(user: AuthUser): Promise<Reach> {
+    const grants = await this.access.grants(user);
+    const reads = reachOf(grants, (g) => gives(g, 'evidence:read'));
+    const team = reachOf(grants, (g) => gives(g, 'assignments:read-all'));
+    // El grupo que sube evidencias es el de quien ejecuta: por sí solo no muestra las de los demás.
+    const consults = reachOf(grants, (g) => gives(g, 'evidence:read') && (g.isAdmin || !gives(g, 'evidence:upload')));
+    return union(consults, intersection(reads, team));
+  }
+
+  /** Revisar exige poder hacerlo en su proyecto, no solo verla. */
+  private async reviewed(user: AuthUser, id: string) {
+    const [row] = await this.query(user, id);
+    if (!row) throw new NotFoundException('Evidencia no encontrada');
+    await this.access.assertCanOn(user, 'evidence:review', row.projectId as string);
+    return row;
+  }
+
   private async query(user: AuthUser, id?: string): Promise<EvidenceRow[]> {
-    const permissions = (await this.access.getAccess(user))?.permissions ?? [];
-    const params: unknown[] = [tenantOf(user)];
-    let where = '';
-    if (!permissions.includes('assignments:read-all')) {
-      const me = `$${params.push(user.userId)}`;
-      where += permissions.includes('evidence:upload')
-        ? ` AND a.assignee_id = ${me}`
-        : ` AND EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = a.project_id AND m.user_id = ${me})`;
-    }
+    const reach = await this.reach(user);
+    const params: unknown[] = [tenantOf(user), reach, user.userId];
+    let where = ` AND ($2::uuid[] IS NULL OR a.project_id = ANY($2) OR a.assignee_id = $3)`;
     if (id) where += ` AND a.id = $${params.push(id)}`;
     return this.dataSource.query(`${SELECT}${where} ORDER BY f.last_at DESC LIMIT 100`, params);
   }
