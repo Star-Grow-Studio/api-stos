@@ -1,11 +1,16 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createTransport, Transporter } from 'nodemailer';
 
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
+/** Sin límites cortos, un servidor que no responde dejaría esperando a quien invita. */
+const TIMEOUTS = { connectionTimeout: 8_000, greetingTimeout: 8_000, socketTimeout: 15_000 };
+const RECHECK_MS = 5 * 60_000;
+
 @Injectable()
-export class MailService {
+export class MailService implements OnModuleInit {
+  private check: { at: number; works: Promise<boolean> } | null = null;
   private readonly logger = new Logger(MailService.name);
   private readonly transporter: Transporter | null;
   private readonly from: string;
@@ -23,11 +28,36 @@ export class MailService {
         host: config.getOrThrow<string>('SMTP_HOST'),
         port,
         secure: port === 465,
+        ...TIMEOUTS,
         auth: { user: config.getOrThrow<string>('SMTP_USER'), pass: config.getOrThrow<string>('SMTP_PASSWORD') },
       });
     } else {
       this.transporter = null;
     }
+  }
+
+  onModuleInit(): void {
+    void this.available();
+  }
+
+  /**
+   * Si hay un servidor de correo que responda y acepte la cuenta. Se vuelve a comprobar cada pocos
+   * minutos, así que configurarlo basta para que la aplicación lo note.
+   */
+  available(): Promise<boolean> {
+    const { transporter } = this;
+    if (!transporter) return Promise.resolve(false);
+    if (!this.check || Date.now() - this.check.at > RECHECK_MS) {
+      const works = transporter.verify().then(
+        () => true,
+        (e: unknown) => {
+          this.logger.warn(`El correo no está disponible: ${e instanceof Error ? e.message : e}`);
+          return false;
+        },
+      );
+      this.check = { at: Date.now(), works };
+    }
+    return this.check.works;
   }
 
   sendPasswordResetCode(to: string, name: string, code: string, ttlMinutes: number) {
@@ -100,11 +130,13 @@ export class MailService {
     );
   }
 
-  private async send(to: string, subject: string, text: string, html?: string) {
+  /** `false`: no hay correo configurado y el mensaje solo quedó en la consola. */
+  private async send(to: string, subject: string, text: string, html?: string): Promise<boolean> {
     if (!this.transporter) {
       this.logger.warn(`[MAIL:console] Para: ${to} | ${subject}\n${text}`);
-      return;
+      return false;
     }
     await this.transporter.sendMail({ from: this.from, to, subject, text, html });
+    return true;
   }
 }

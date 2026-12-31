@@ -7,6 +7,7 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  */
 export class PermissionGroups1799500000000 implements MigrationInterface {
   public async up(queryRunner: QueryRunner): Promise<void> {
+    await this.assertNobodyLosesAccess(queryRunner);
     await queryRunner.query(`
       ALTER TABLE tenant_users ADD CONSTRAINT uq_tenant_users_id_tenant UNIQUE (id, tenant_id);
       ALTER TABLE tenant_users ALTER COLUMN role_id DROP NOT NULL;
@@ -118,6 +119,27 @@ export class PermissionGroups1799500000000 implements MigrationInterface {
          AND a.permissions && ARRAY['users:create', 'users:update', 'users:assign-role']
          AND (b.permissions <@ a.permissions OR (a.code = 'team_lead' AND b.code = 'employee'));
     `);
+  }
+
+  /**
+   * Solo cuatro roles se convierten en grupo. Si alguien tiene otro que hoy le da acceso, se detiene
+   * antes de cambiar nada: `scripts/check-roles-before-groups.sql` muestra cuáles son.
+   */
+  private async assertNobodyLosesAccess(queryRunner: QueryRunner): Promise<void> {
+    const rows: { role: string; people: number }[] = await queryRunner.query(`
+      SELECT r.code AS role, count(*)::int AS people
+        FROM (SELECT role_id FROM tenant_users WHERE status = 'active'
+              UNION ALL
+              SELECT role_id FROM invitations
+               WHERE accepted_at IS NULL AND revoked_at IS NULL AND expires_at > now()) x
+        JOIN roles r ON r.id = x.role_id
+       WHERE r.is_active AND r.code NOT IN ('tenant_admin', 'team_lead', 'employee', 'owner')
+       GROUP BY r.code ORDER BY r.code
+    `);
+    if (rows.length) {
+      const detail = rows.map(({ role, people }) => `${role} (${people})`).join(', ');
+      throw new Error(`Migración detenida sin cambios: hay personas con roles que no tienen grupo equivalente: ${detail}`);
+    }
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {

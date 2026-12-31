@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { assertDateRange, diffProject, isValidIsoDate, mergeProject } from './projects.rules';
+import { assertDateRange, diffProject, isValidIsoDate, mergeProject, nextProgress } from './projects.rules';
 import type { ProjectFields } from './projects.types';
 
 const base: ProjectFields = {
@@ -65,6 +65,27 @@ describe('mergeProject', () => {
     expect(mergeProject(base, {}).ownerEmail).toBe('responsable@empresa.com');
     expect(mergeProject(base, { ownerEmail: 'otro@empresa.com' }).ownerEmail).toBe('otro@empresa.com');
     expect(mergeProject(base, { ownerEmail: null }).ownerEmail).toBeNull();
+  });
+});
+
+describe('nextProgress', () => {
+  const auto = { progress: 40, progressManual: false };
+  const manual = { progress: 70, progressManual: true };
+
+  it('sin cambios conserva el modo', () => {
+    expect(nextProgress(auto, {})).toBeNull();
+    expect(nextProgress(manual, {})).toBe(70);
+  });
+
+  it('escribir otro número lo fija; volver al automático lo quita', () => {
+    expect(nextProgress(auto, { progress: 55 })).toBe(55);
+    expect(nextProgress(manual, { progressManual: false, progress: 70 })).toBeNull();
+    expect(nextProgress(manual, { progress: null })).toBeNull();
+  });
+
+  it('reenviar el calculado no lo fija, salvo que se pida', () => {
+    expect(nextProgress(auto, { progress: 40 })).toBeNull();
+    expect(nextProgress(auto, { progress: 40, progressManual: true })).toBe(40);
   });
 });
 

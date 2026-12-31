@@ -7,7 +7,7 @@ import { AuditService } from '../audit/audit.service';
 import type { CreateProjectDto, ListProjectsDto, UpdateProjectDto } from './dto';
 import { ProjectAccessService } from './project-access.service';
 import { ProjectsRepository } from './projects.repository';
-import { assertDateRange, diffProject, mergeProject } from './projects.rules';
+import { assertDateRange, diffProject, mergeProject, nextProgress } from './projects.rules';
 import type { Page, ProjectFields, ProjectsFacets, ProjectsSummary, ProjectView } from './projects.types';
 
 const DUPLICATE_CODE = 'Ya existe un proyecto con ese código en este tenant';
@@ -56,7 +56,7 @@ export class ProjectsService {
       owner: dto.owner,
       ownerEmail: dto.ownerEmail ?? null,
       status: dto.status ?? 'in_progress',
-      progress: dto.progress ?? 0,
+      progress: dto.progressManual === false ? null : (dto.progress ?? null),
       startDate: dto.startDate,
       endDate: dto.endDate,
       description: dto.description ?? null,
@@ -107,10 +107,11 @@ export class ProjectsService {
     await this.access.assertCan(actor, id);
     try {
       await this.dataSource.transaction(async (tx) => {
-        const current = await this.repository.lockById(tx, tenantId, id);
-        if (!current) throw new NotFoundException('Proyecto no encontrado');
+        const view = await this.repository.lockById(tx, tenantId, id);
+        if (!view) throw new NotFoundException('Proyecto no encontrado');
 
-        const next = mergeProject(current, dto);
+        const current: ProjectFields = { ...view, progress: view.progressManual ? view.progress : null };
+        const next = mergeProject(current, { ...dto, progress: nextProgress(view, dto) });
         assertDateRange(next.startDate, next.endDate);
         const changes = diffProject(current, next);
         if (!Object.keys(changes).length) return;

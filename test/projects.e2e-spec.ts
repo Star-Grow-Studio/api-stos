@@ -178,6 +178,44 @@ describe('Projects (e2e)', () => {
       });
     });
 
+    it('el avance se calcula con el trabajo hecho y se puede fijar a mano; «atención» cuenta lo vencido', async () => {
+      const own = await http.post('/api/projects').set(as(admin)).send(payload(9)).expect(201);
+      const id = own.body.id as string;
+      const read = async () => (await http.get(`/api/projects/${id}`).set(as(admin)).expect(200)).body;
+      const attention = async () => (await http.get('/api/projects/summary').set(as(admin)).expect(200)).body.attention;
+      const edit = async (body: object) =>
+        (await http.patch(`/api/projects/${id}`).set(as(admin)).send(body).expect(200)).body;
+      const task = (status: string, dueDate = '2099-01-01') => ({ name: `Labor ${status}`, dueDate, status });
+      expect(own.body).toMatchObject({ progress: 0, progressManual: false, workTotal: 0 });
+
+      const before = await attention();
+      await http.post(`/api/projects/${id}/tasks`).set(as(admin))
+        .send({ tasks: [task('completed', '2026-01-01'), task('pending')] });
+      const [assignment] = await dataSource.query(
+        `INSERT INTO assignments (tenant_id, project_id, assignee_id, created_by, number, title, priority, status, due_date)
+         SELECT p.tenant_id, p.id, u.id, u.id, n, 'Labor', 'Media', s, '2099-01-01'
+           FROM projects p, users u, (VALUES (98001, 'pending'), (98002, 'cancelled')) v(n, s)
+          WHERE p.id = $1 AND u.email = 'admin@demo.local' RETURNING id`,
+        [id],
+      );
+      // La cancelada no cuenta: 1 de 3.
+      expect(await read()).toMatchObject({ progress: 33, workDone: 1, workTotal: 3, progressManual: false });
+      expect(await attention()).toBe(before);
+      await dataSource.query(`UPDATE assignments SET due_date = '2026-01-01' WHERE id = $1`, [assignment.id]);
+      expect(await attention()).toBe(before + 1);
+
+      expect(await edit({ name: 'Otro nombre', progress: 33 })).toMatchObject({ progress: 33, progressManual: false });
+      expect(await edit({ progressManual: true, progress: 80 })).toMatchObject({
+        progress: 80, progressManual: true, progressAuto: 33,
+      });
+      expect(await edit({ name: 'Otro más' })).toMatchObject({ progress: 80, progressManual: true });
+      const sorted = await http.get('/api/projects').query({ sortBy: 'progress', sortDir: 'desc' }).set(as(admin)).expect(200);
+      const values = sorted.body.items.map((p: { progress: number }) => p.progress);
+      expect(values).toEqual([...values].sort((a, b) => b - a));
+      expect(await edit({ progressManual: false })).toMatchObject({ progress: 33, progressManual: false });
+      await http.delete(`/api/projects/${id}`).set(as(admin)).expect(200);
+    });
+
     it('description: null vacía la descripción', async () => {
       const res = await http.patch(`/api/projects/${projectId}`).set(as(admin)).send({ description: null }).expect(200);
       expect(res.body.description).toBeNull();

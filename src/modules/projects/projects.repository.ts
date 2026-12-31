@@ -1,9 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { escapeLike, WhereBuilder } from '../../common/db-utils';
+import { TODAY_SQL } from '../assignments/today';
 import type { Reach } from '../access-control/project-reach';
 import {
-  ATTENTION_STATUSES,
   PROJECT_SORT_COLUMNS,
   PROJECT_STATUSES,
   type ProjectStatus,
@@ -36,11 +36,35 @@ const FIELD_COLUMNS: Record<keyof ProjectFields, string> = {
  * Las fechas se formatean en SQL: el driver devolvería `Date` (medianoche local) y al
  * serializar a JSON el día cambiaría según la zona horaria.
  */
-const VIEW_COLUMNS = `p.id, p.code, p.name, p.client, p.owner, p.owner_email AS "ownerEmail", p.status, p.progress,
+const VIEW_COLUMNS = `p.id, p.code, p.name, p.client, p.owner, p.owner_email AS "ownerEmail", p.status,
+  COALESCE(p.progress, work.progress) AS progress, p.progress IS NOT NULL AS "progressManual",
+  work.progress AS "progressAuto", work.done AS "workDone", work.total AS "workTotal",
   to_char(p.start_date, 'YYYY-MM-DD') AS "startDate",
   to_char(p.end_date, 'YYYY-MM-DD') AS "endDate",
   p.description, p.created_at AS "createdAt", p.updated_at AS "updatedAt",
   (SELECT count(*)::int FROM project_tasks t WHERE t.project_id = p.id) AS "tasksTotal"`;
+
+/**
+ * El proyecto con su avance calculado: trabajo completado sobre el total, redondeado hacia abajo para
+ * que el 100 % sea solo cuando no falta nada. Sin trabajo, un proyecto completado está al 100 %.
+ */
+const VIEW_SOURCE = `projects p CROSS JOIN LATERAL (
+    SELECT w.done, w.total,
+           CASE WHEN w.total > 0 THEN 100 * w.done / w.total WHEN p.status = 'completed' THEN 100 ELSE 0 END AS progress
+      FROM (SELECT count(*) FILTER (WHERE x.status = 'completed')::int AS done, count(*)::int AS total
+              FROM (SELECT t.status FROM project_tasks t WHERE t.project_id = p.id
+                    UNION ALL
+                    SELECT a.status FROM assignments a
+                     WHERE a.tenant_id = p.tenant_id AND a.project_id = p.id AND a.status <> 'cancelled') x) w
+  ) work`;
+
+/** Trabajo sin cerrar que ya pasó su fecha. Lo que está en espera no cuenta como vencido. */
+const HAS_OVERDUE_WORK = `(
+  EXISTS (SELECT 1 FROM project_tasks t
+           WHERE t.project_id = p.id AND t.status <> 'completed' AND t.due_date < ${TODAY_SQL})
+  OR EXISTS (SELECT 1 FROM assignments a
+              WHERE a.tenant_id = p.tenant_id AND a.project_id = p.id
+                AND a.status IN ('pending', 'in_progress') AND a.due_date < ${TODAY_SQL}))`;
 
 type Db = DataSource | EntityManager;
 
@@ -71,7 +95,7 @@ export class ProjectsRepository {
     const direction = query.sortDir === 'asc' ? 'ASC' : 'DESC';
     const items: ProjectView[] = await this.dataSource.query(
       `SELECT ${VIEW_COLUMNS}
-         FROM projects p
+         FROM ${VIEW_SOURCE}
          ${where.sql}
         ORDER BY ${PROJECT_SORT_COLUMNS[query.sortBy]} ${direction}, p.id ${direction}
         LIMIT ${limit} OFFSET ${offset}`,
@@ -83,7 +107,7 @@ export class ProjectsRepository {
   async findById(tenantId: string, id: string, db: Db = this.dataSource): Promise<ProjectView | null> {
     const [project] = await db.query(
       `SELECT ${VIEW_COLUMNS}
-         FROM projects p
+         FROM ${VIEW_SOURCE}
         WHERE p.id = $1 AND p.tenant_id = $2 AND p.archived_at IS NULL`,
       [id, tenantId],
     );
@@ -94,7 +118,7 @@ export class ProjectsRepository {
   async lockById(tx: EntityManager, tenantId: string, id: string): Promise<ProjectView | null> {
     const [project] = await tx.query(
       `SELECT ${VIEW_COLUMNS}
-         FROM projects p
+         FROM ${VIEW_SOURCE}
         WHERE p.id = $1 AND p.tenant_id = $2 AND p.archived_at IS NULL
         FOR UPDATE OF p`,
       [id, tenantId],
@@ -161,8 +185,9 @@ export class ProjectsRepository {
   }
 
   async summary(tenantId: string, reach: Reach): Promise<ProjectsSummary> {
-    const rows: { status: ProjectStatus; count: number }[] = await this.dataSource.query(
-      `SELECT status, count(*)::int AS count
+    const rows: { status: ProjectStatus; count: number; overdue: number }[] = await this.dataSource.query(
+      `SELECT status, count(*)::int AS count,
+              count(*) FILTER (WHERE status IN ('not_started', 'in_progress') AND ${HAS_OVERDUE_WORK})::int AS overdue
          FROM projects p
         WHERE tenant_id = $1 AND archived_at IS NULL
           AND ($2::uuid[] IS NULL OR ${withinReach('$2')})
@@ -178,7 +203,7 @@ export class ProjectsRepository {
       total,
       completed,
       completedPercentage: total ? Math.round((completed / total) * 100) : 0,
-      attention: ATTENTION_STATUSES.reduce((sum, s) => sum + byStatus[s], 0),
+      attention: rows.reduce((sum, row) => sum + row.overdue, 0),
       byStatus,
     };
   }

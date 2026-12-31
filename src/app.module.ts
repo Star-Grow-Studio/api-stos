@@ -27,7 +27,13 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true, validate: validateEnv }),
-    TypeOrmModule.forRoot({ ...dataSourceOptions, autoLoadEntities: true }),
+    TypeOrmModule.forRoot({
+      ...dataSourceOptions,
+      autoLoadEntities: true,
+      // En producción aplica lo pendiente antes de atender. Si algo falla no arranca, y sigue la versión anterior.
+      migrationsRun: process.env.NODE_ENV === 'production',
+      migrationsTransactionMode: 'all',
+    }),
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 100 }]),
     AccessControlModule, UsersModule, TenantsModule, PlansModule, AuthModule, AuditModule, MembersModule, ProjectsModule, AssignmentsModule, RequestsModule,
     SettingsModule,

@@ -153,13 +153,12 @@ export class InvitationsService {
         [invitationId],
       );
       if (!d) return false;
-      await this.mail.sendInvitation(d.email, {
+      return await this.mail.sendInvitation(d.email, {
         tenantName: d.tenantName, inviterName: d.inviterName, groupNames: d.groupNames ?? 'Sin grupo',
         link: `${this.appUrl}/accept-invitation#token=${token}`, // el token va en el fragmento
         ttlDays: this.ttlDays,
         openPixelUrl: this.apiUrl ? `${this.apiUrl}/api/auth/invitations/open/${d.trackId}.gif` : undefined,
       });
-      return true;
     } catch (e) {
       this.logger.error(`No se pudo enviar la invitación ${invitationId}: ${e instanceof Error ? e.message : e}`);
       return false;
@@ -227,6 +226,7 @@ export class InvitationsService {
 
   /** Todas, con lo que se sabe de cada una: envío, apertura, visita al enlace y aceptación. */
   async tracking(tenantId: string, viewer: AuthUser) {
+    const emailAvailable = await this.mail.available();
     const [{ total }] = await this.dataSource.query(
       `SELECT count(*)::int AS total FROM invitations WHERE tenant_id = $1`, [tenantId],
     );
@@ -236,13 +236,15 @@ export class InvitationsService {
               ${invitationGroupNamesSql('i.id')} AS "groupNames",
               COALESCE(NULLIF(trim(concat(u.first_name, ' ', u.last_name)), ''), u.email) AS "invitedBy",
               NULLIF(trim(concat(a.first_name, ' ', a.last_name)), '') AS "acceptedBy",
-              e.sends, e.opened AS "openedAt", e.visited AS "visitedAt",
+              e.sends, e.link_at AS "linkAt", e.opened AS "openedAt", e.visited AS "visitedAt",
+              (i.accepted_at IS NULL AND i.revoked_at IS NULL
+                AND (NOT $3::boolean OR e.last_delivery IN ('failed', 'link'))) AS "canCopyLink",
               CASE WHEN i.accepted_at IS NOT NULL THEN 'accepted'
                    WHEN i.revoked_at IS NOT NULL THEN 'revoked'
                    WHEN i.expires_at <= now() THEN 'expired'
                    WHEN e.visited IS NOT NULL THEN 'visited'
                    WHEN e.opened IS NOT NULL THEN 'opened'
-                   WHEN e.last_delivery = 'failed' THEN 'failed'
+                   WHEN e.last_delivery IN ('failed', 'link') THEN e.last_delivery
                    ELSE 'sent' END AS status,
               COALESCE((SELECT json_agg(json_build_object('id', p.id, 'name', p.name, 'position', pi.role) ORDER BY p.name)
                           FROM project_invitations pi JOIN projects p ON p.id = pi.project_id
@@ -252,17 +254,18 @@ export class InvitationsService {
          LEFT JOIN users a ON a.id = i.accepted_by
          LEFT JOIN LATERAL (
            SELECT count(*) FILTER (WHERE type = 'sent')::int AS sends,
+                  max(created_at) FILTER (WHERE type = 'link') AS link_at,
                   min(created_at) FILTER (WHERE type = 'opened') AS opened,
                   min(created_at) FILTER (WHERE type = 'visited') AS visited,
-                  (array_agg(type ORDER BY created_at DESC) FILTER (WHERE type IN ('sent', 'failed')))[1] AS last_delivery
+                  (array_agg(type ORDER BY created_at DESC) FILTER (WHERE type IN ('sent', 'failed', 'link')))[1] AS last_delivery
              FROM invitation_events WHERE invitation_id = i.id
          ) e ON true
         WHERE i.tenant_id = $1
         ORDER BY i.created_at DESC
         LIMIT ${TRACKING_LIMIT}`,
-      [tenantId, await this.access.visibleProjects(viewer)],
+      [tenantId, await this.access.visibleProjects(viewer), emailAvailable],
     );
-    return { items, total };
+    return { items, total, emailAvailable };
   }
 
   async recordOpened(trackId: string): Promise<void> {
@@ -302,24 +305,68 @@ export class InvitationsService {
           HttpStatus.TOO_MANY_REQUESTS,
         );
       }
-      if (inv.expired) await this.policy.assertSeatAvailable(tx, tenantId, true); // las vencidas no ocupaban cupo
-
-      const token = randomBytes(32).toString('base64url');
-      const [row] = await tx.query(
-        `UPDATE invitations
-            SET token_hash = $2, expires_at = now() + interval '1 day' * $3::int, last_sent_at = now()
-          WHERE id = $1 RETURNING expires_at AS "expiresAt"`,
-        [id, sha256(token), this.ttlDays],
-      );
+      const renewed = await this.renew(tx, tenantId, id, inv.expired, true);
       await this.audit.log({
         action: 'invitation.resent', actorId: actor.userId, tenantId,
         entityType: 'invitation', entityId: id, ip,
       }, tx);
-      return { token, expiresAt: row.expiresAt as Date };
+      return renewed;
     });
 
     const emailSent = await this.deliver(id, out.token);
     return { id, expiresAt: out.expiresAt, emailSent };
+  }
+
+  /**
+   * Enlace para entregarlo a mano mientras no hay correo, o si el de esta invitación no salió. En la base
+   * solo hay un resumen del token, así que se genera otro y el anterior deja de servir. Quien lo tenga
+   * entra con los permisos de la invitación: lo obtiene solo quien puede invitar a esos grupos.
+   */
+  async createLink(tenantId: string, id: string, actor: AuthUser, ip: string | null) {
+    const emailAvailable = await this.mail.available();
+    return this.dataSource.transaction(async (tx) => {
+      const member = await this.policy.requireActor(tx, tenantId, actor.userId);
+      await this.policy.lockActiveTenant(tx, tenantId);
+      const [inv] = await tx.query(
+        `SELECT ${GROUP_IDS} AS "groupIds", (expires_at <= now()) AS expired,
+                (SELECT e.type FROM invitation_events e
+                  WHERE e.invitation_id = invitations.id AND e.type IN ('sent', 'failed', 'link')
+                  ORDER BY e.created_at DESC LIMIT 1) AS "lastDelivery"
+           FROM invitations
+          WHERE id = $1 AND tenant_id = $2 AND accepted_at IS NULL AND revoked_at IS NULL
+          FOR UPDATE`,
+        [id, tenantId],
+      );
+      if (!inv) throw new NotFoundException('Invitación no encontrada');
+      this.policy.assertCanAssign(member, inv.groupIds);
+      if (emailAvailable && inv.lastDelivery === 'sent') {
+        throw new ConflictException({ message: 'Esta invitación ya llega por correo: usa Reenviar', code: 'EMAIL_AVAILABLE' });
+      }
+
+      const { token, expiresAt } = await this.renew(tx, tenantId, id, inv.expired, false);
+      await tx.query(`INSERT INTO invitation_events (invitation_id, type) VALUES ($1, 'link')`, [id]);
+      await this.audit.log({
+        action: 'invitation.link_created', actorId: actor.userId, tenantId,
+        entityType: 'invitation', entityId: id, ip,
+      }, tx);
+      // La web arma la dirección con la suya: así nunca apunta a otro sitio.
+      return { path: `/accept-invitation#token=${token}`, expiresAt };
+    });
+  }
+
+  /** Token y vencimiento nuevos; el enlace anterior deja de servir. */
+  private async renew(tx: EntityManager, tenantId: string, id: string, expired: boolean, byMail: boolean) {
+    if (expired) await this.policy.assertSeatAvailable(tx, tenantId, true); // las vencidas no ocupaban cupo
+    const token = randomBytes(32).toString('base64url');
+    // En UPDATE ... RETURNING el driver devuelve `[filas, cantidad]`.
+    const [[row]]: [{ expiresAt: Date }[], number] = await tx.query(
+      `UPDATE invitations
+          SET token_hash = $2, expires_at = now() + interval '1 day' * $3::int,
+              last_sent_at = CASE WHEN $4::boolean THEN now() ELSE last_sent_at END
+        WHERE id = $1 RETURNING expires_at AS "expiresAt"`,
+      [id, sha256(token), this.ttlDays, byMail],
+    );
+    return { token, expiresAt: row.expiresAt };
   }
 
   /** Vuelve a invitar a quien se le anuló: crea otra con los mismos grupos y los mismos proyectos. */
