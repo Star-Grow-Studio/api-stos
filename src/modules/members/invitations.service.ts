@@ -9,6 +9,7 @@ import { DataSource, EntityManager } from 'typeorm';
 import { AuthUser } from '../../common/auth/auth-user';
 import { isUniqueViolation } from '../../common/db-utils';
 import { assertPasswordPolicy, checkPasswordPolicy } from '../../common/security/password-policy';
+import { AccessService } from '../access-control/access.service';
 import { invitationGroupNamesSql } from '../access-control/groups.sql';
 import { AuditService } from '../audit/audit.service';
 import { MailService } from '../mail/mail.service';
@@ -46,6 +47,7 @@ export class InvitationsService {
     private readonly policy: MembershipPolicyService,
     private readonly mail: MailService,
     private readonly audit: AuditService,
+    private readonly access: AccessService,
     config: ConfigService,
   ) {
     this.ttlDays = config.getOrThrow<number>('INVITATION_TTL_DAYS');
@@ -220,7 +222,7 @@ export class InvitationsService {
   }
 
   /** Todas, con lo que se sabe de cada una: envío, apertura, visita al enlace y aceptación. */
-  async tracking(tenantId: string) {
+  async tracking(tenantId: string, viewer: AuthUser) {
     const [{ total }] = await this.dataSource.query(
       `SELECT count(*)::int AS total FROM invitations WHERE tenant_id = $1`, [tenantId],
     );
@@ -240,7 +242,7 @@ export class InvitationsService {
                    ELSE 'sent' END AS status,
               COALESCE((SELECT json_agg(json_build_object('id', p.id, 'name', p.name, 'position', pi.role) ORDER BY p.name)
                           FROM project_invitations pi JOIN projects p ON p.id = pi.project_id
-                         WHERE pi.invitation_id = i.id), '[]') AS projects
+                         WHERE pi.invitation_id = i.id AND ($2::uuid[] IS NULL OR p.id = ANY($2))), '[]') AS projects
          FROM invitations i
          LEFT JOIN users u ON u.id = i.invited_by
          LEFT JOIN users a ON a.id = i.accepted_by
@@ -254,7 +256,7 @@ export class InvitationsService {
         WHERE i.tenant_id = $1
         ORDER BY i.created_at DESC
         LIMIT ${TRACKING_LIMIT}`,
-      [tenantId],
+      [tenantId, await this.access.visibleProjects(viewer)],
     );
     return { items, total };
   }

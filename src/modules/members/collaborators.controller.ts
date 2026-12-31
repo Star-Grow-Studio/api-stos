@@ -19,7 +19,7 @@ export class CollaboratorsController {
   @RequireAnyPermission('users:read', 'employees:read')
   async list(@CurrentUser() user: AuthUser) {
     const access = await this.access.getAccess(user);
-    return this.collaborators.list(tenantOf(user), access?.permissions.includes('employees:read') === true);
+    return this.collaborators.list(tenantOf(user), access?.permissions.includes('employees:read') === true, user);
   }
 
   @Patch(':userId')

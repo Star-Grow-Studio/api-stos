@@ -22,7 +22,7 @@ export class InvitationsController {
   @Get('tracking')
   @RequirePermissions('users:read')
   tracking(@CurrentUser() u: AuthUser) {
-    return this.invitations.tracking(tenantOf(u));
+    return this.invitations.tracking(tenantOf(u), u);
   }
 
   @Post()

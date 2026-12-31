@@ -1,4 +1,5 @@
-import { canSql } from '../access-control/groups.sql';
+import { canSql, visibleReportsSql } from '../access-control/groups.sql';
+import { gives, reachOf, type Reach } from '../access-control/project-reach';
 import { TAKEN_AT } from '../files/files.types';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
@@ -20,13 +21,18 @@ const addDays = (day: string, days: number) =>
 interface Scope {
   tenantId: string;
   userId: string;
-  /** `tenant`: todas las asignaciones; `own`: solo las propias. */
+  /** `tenant`: las del equipo en los proyectos que alcanza; `own`: solo las propias. */
   assignments: 'tenant' | 'own' | null;
-  projects: 'tenant' | 'member' | null;
+  assignmentReach: Reach;
+  projects: boolean;
+  projectReach: Reach;
   requests: boolean;
+  requestReach: Reach;
   collaborators: boolean;
   evidenceReview: boolean;
-  reports: 'all' | 'member' | null;
+  reports: boolean;
+  exportReach: Reach;
+  reportReach: Reach;
 }
 
 /** Indicadores del panel, recortados a lo que el rol y sus permisos dejan ver. */
@@ -73,22 +79,23 @@ export class DashboardService {
     const tenantId = tenantOf(user);
     const permissions = (await this.access.getAccess(user))?.permissions ?? [];
     const can = (code: string) => permissions.includes(code);
+    const grants = await this.access.grants(user);
+    const reach = (code: string) => reachOf(grants, (g) => gives(g, code));
     return {
       tenantId,
       userId: user.userId,
       assignments: can('assignments:read') ? (can('assignments:read-all') ? 'tenant' : 'own') : null,
+      assignmentReach: reach('assignments:read-all'),
       // Quien ejecuta labores no tiene el portafolio en su menú: tampoco en su panel.
-      projects: !can('projects:read')
-        ? null
-        : can('projects:read-all')
-          ? 'tenant'
-          : can('projects:portfolio')
-            ? 'member'
-            : null,
+      projects: can('projects:read') && (can('projects:read-all') || can('projects:portfolio')),
+      projectReach: await this.access.visibleProjects(user),
       requests: can('requests:manage'),
+      requestReach: reach('requests:manage'),
       collaborators: can('employees:read'),
       evidenceReview: can('evidence:review'),
-      reports: can('reports:read') ? (can('reports:export') ? 'all' : 'member') : null,
+      reports: can('reports:read'),
+      exportReach: reach('reports:export'),
+      reportReach: reach('reports:read'),
     };
   }
 
@@ -97,8 +104,10 @@ export class DashboardService {
     const params: unknown[] = [scope.tenantId];
     const add = (value: unknown) => `$${params.push(value)}`;
     let sql = `a.tenant_id = $1 AND p.archived_at IS NULL`;
-    if (scope.assignments === 'own') sql += ` AND a.assignee_id = ${add(scope.userId)}`;
-    else if (query.employeeIds?.length) sql += ` AND a.assignee_id = ANY(${add(query.employeeIds)}::uuid[])`;
+    if (scope.assignmentReach) {
+      sql += ` AND (a.project_id = ANY(${add(scope.assignmentReach)}::uuid[]) OR a.assignee_id = ${add(scope.userId)})`;
+    }
+    if (scope.assignments === 'tenant' && query.employeeIds?.length) sql += ` AND a.assignee_id = ANY(${add(query.employeeIds)}::uuid[])`;
     if (query.projectIds?.length) sql += ` AND a.project_id = ANY(${add(query.projectIds)}::uuid[])`;
     if (query.projectStatuses?.length) sql += ` AND p.status = ANY(${add(query.projectStatuses)}::text[])`;
     if (query.activities?.length) sql += ` AND a.title = ANY(${add(query.activities)}::text[])`;
@@ -111,12 +120,7 @@ export class DashboardService {
     const params: unknown[] = [scope.tenantId];
     const add = (value: unknown) => `$${params.push(value)}`;
     let where = `p.tenant_id = $1 AND p.archived_at IS NULL`;
-    if (scope.projects !== 'tenant') {
-      const me = add(scope.userId);
-      where += ` AND (EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = ${me})
-                   OR EXISTS (SELECT 1 FROM assignments x WHERE x.project_id = p.id AND x.assignee_id = ${me}
-                                 AND x.status <> 'cancelled'))`;
-    }
+    if (scope.projectReach) where += ` AND p.id = ANY(${add(scope.projectReach)}::uuid[])`;
     if (query.projectIds?.length) where += ` AND p.id = ANY(${add(query.projectIds)}::uuid[])`;
     if (query.projectStatuses?.length) where += ` AND p.status = ANY(${add(query.projectStatuses)}::text[])`;
     return { params, where };
@@ -188,8 +192,8 @@ export class DashboardService {
       const [row] = await this.dataSource.query(
         `SELECT count(*)::int AS n FROM requests
           WHERE tenant_id = $1 AND status NOT IN ('RESOLVED', 'CLOSED', 'REJECTED')
-            AND ($2::uuid[] IS NULL OR project_id = ANY($2))`,
-        [scope.tenantId, query.projectIds?.length ? query.projectIds : null],
+            AND ($2::uuid[] IS NULL OR project_id = ANY($2)) AND ($3::uuid[] IS NULL OR project_id = ANY($3))`,
+        [scope.tenantId, query.projectIds?.length ? query.projectIds : null, scope.requestReach],
       );
       summary.openRequests = row.n;
     }
@@ -197,10 +201,8 @@ export class DashboardService {
     if (scope.reports) {
       const [row] = await this.dataSource.query(
         `SELECT count(*)::int AS n FROM reports r
-          WHERE r.tenant_id = $1 AND r.status = 'ready'
-            AND ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM project_members m
-                                              WHERE m.project_id = r.project_id AND m.user_id = $2))`,
-        [scope.tenantId, scope.reports === 'all' ? null : scope.userId],
+          WHERE r.tenant_id = $1 AND r.status = 'ready' AND ${visibleReportsSql('$2', '$3')}`,
+        [scope.tenantId, scope.exportReach, scope.reportReach],
       );
       summary.readyReports = row.n;
     }
@@ -282,11 +284,7 @@ export class DashboardService {
     if (!scope.projects) return null;
     const { params, add, fromSql, where } = this.assignmentWhere(scope, query);
     let scoped = where;
-    if (scope.projects !== 'tenant') {
-      const me = add(scope.userId);
-      scoped += ` AND (a.assignee_id = ${me} OR EXISTS (SELECT 1 FROM project_members m
-                        WHERE m.project_id = p.id AND m.user_id = ${me}))`;
-    }
+    if (scope.projectReach) scoped += ` AND p.id = ANY(${add(scope.projectReach)}::uuid[])`;
     const start = add(from);
     const end = add(to);
     const inPeriod = (column: string) => `${localDay(column)} BETWEEN ${start} AND ${end}`;
@@ -382,14 +380,15 @@ export class DashboardService {
     }
 
     if (scope.requests) {
-      const params: unknown[] = [scope.tenantId, query.projectIds?.length ? query.projectIds : null];
+      const params: unknown[] = [scope.tenantId, query.projectIds?.length ? query.projectIds : null, scope.requestReach];
       const add = (value: unknown) => `$${params.push(value)}`;
       events.push(
         this.dataSource.query(
           `SELECT 'request' AS kind, r.id::text AS ref, r.created_at AS "occurredAt",
                   concat(r.requester_name, ' · ', p.name) AS detail
              FROM requests r JOIN projects p ON p.id = r.project_id
-            WHERE r.tenant_id = $1 AND ($2::uuid[] IS NULL OR r.project_id = ANY($2)) AND ${period('r.created_at', add)}
+            WHERE r.tenant_id = $1 AND ($2::uuid[] IS NULL OR r.project_id = ANY($2))
+              AND ($3::uuid[] IS NULL OR r.project_id = ANY($3)) AND ${period('r.created_at', add)}
             ORDER BY r.created_at DESC LIMIT 5`,
           params,
         ),
@@ -397,15 +396,14 @@ export class DashboardService {
     }
 
     if (scope.reports) {
-      const params: unknown[] = [scope.tenantId, scope.reports === 'all' ? null : scope.userId];
+      const params: unknown[] = [scope.tenantId, scope.exportReach, scope.reportReach];
       const add = (value: unknown) => `$${params.push(value)}`;
       events.push(
         this.dataSource.query(
           `SELECT 'report' AS kind, r.id::text AS ref, r.created_at AS "occurredAt", r.title AS detail
              FROM reports r
             WHERE r.tenant_id = $1 AND r.status = 'ready' AND ${period('r.created_at', add)}
-              AND ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM project_members m
-                                                WHERE m.project_id = r.project_id AND m.user_id = $2))
+              AND ${visibleReportsSql('$2', '$3')}
             ORDER BY r.created_at DESC LIMIT 5`,
           params,
         ),

@@ -1,4 +1,3 @@
-import { canSql } from '../access-control/groups.sql';
 import { Injectable } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { DataSource } from 'typeorm';
@@ -6,7 +5,7 @@ import { DataSource } from 'typeorm';
 import { PushService } from './push.service';
 import { TIME_ZONE, TODAY_SQL } from './today';
 
-/** Resumen de los lunes: la empresa completa para quien la dirige, lo propio para los demás. */
+/** Resumen de los lunes: los proyectos que alcanza quien ve a todo el equipo, lo propio para los demás. */
 @Injectable()
 export class WeeklyDigest {
   constructor(
@@ -26,7 +25,7 @@ export class WeeklyDigest {
            FROM tenant_users tu
            JOIN tenants t ON t.id = tu.tenant_id AND t.status = 'active'
            JOIN assignments a ON a.tenant_id = tu.tenant_id
-            AND (${canSql('tu.id', 'assignments:read-all')} OR a.assignee_id = tu.user_id)
+            AND (tenant_member_can_on(tu.id, 'assignments:read-all', a.project_id) OR a.assignee_id = tu.user_id)
           WHERE tu.status = 'active'
           GROUP BY tu.tenant_id, tu.user_id`,
       );

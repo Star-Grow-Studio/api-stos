@@ -23,7 +23,6 @@ import { tenantOf } from '../../common/auth/tenant-of';
 import { ClientIp } from '../../common/http/client-ip.decorator';
 import { RequirePermissions } from '../access-control/decorators';
 import type { UploadedFileLike } from '../files/files.types';
-import { AssignmentEvents } from './assignment-events.service';
 import { AssignmentFeedbackService } from './assignment-feedback.service';
 import { AssignmentManagementService } from './assignment-management.service';
 import { AssignmentsService, EVIDENCE_MAX_BYTES } from './assignments.service';
@@ -51,7 +50,6 @@ import { PushService } from './push.service';
 export class AssignmentsController {
   constructor(
     private readonly assignments: AssignmentsService,
-    private readonly events: AssignmentEvents,
     private readonly feedback: AssignmentFeedbackService,
     private readonly nonCompliance: NonComplianceService,
     private readonly management: AssignmentManagementService,
@@ -68,9 +66,7 @@ export class AssignmentsController {
   @Sse('stream')
   @RequirePermissions('assignments:read')
   async stream(@CurrentUser() user: AuthUser): Promise<Observable<MessageEvent>> {
-    const changes = this.events
-      .watch(tenantOf(user), await this.assignments.memberFilter(user))
-      .pipe(map(({ assignmentId, type }): MessageEvent => ({ data: { assignmentId, type } })));
+    const changes = (await this.assignments.watch(user)).pipe(map(({ assignmentId, type }): MessageEvent => ({ data: { assignmentId, type } })));
     const heartbeat = interval(25_000).pipe(
       startWith(0),
       map((): MessageEvent => ({ data: { type: 'ping' } })),

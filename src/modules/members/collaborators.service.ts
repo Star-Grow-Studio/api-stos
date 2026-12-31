@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
 import { canSql, groupsJsonSql } from '../access-control/groups.sql';
+import { AccessService } from '../access-control/access.service';
 import { AuditService } from '../audit/audit.service';
 import type { UpdateCollaboratorDto } from './dto';
 
@@ -14,7 +15,8 @@ const SELECT = `
          coalesce((SELECT json_agg(json_build_object('id', p.id, 'name', p.name, 'code', p.code, 'position', pt.role) ORDER BY p.name)
                      FROM project_members m JOIN projects p ON p.id = m.project_id AND p.archived_at IS NULL
                      LEFT JOIN project_team pt ON pt.project_id = m.project_id AND pt.user_id = m.user_id AND pt.active
-                    WHERE m.user_id = u.id AND m.tenant_id = tu.tenant_id), '[]') AS projects,
+                    WHERE m.user_id = u.id AND m.tenant_id = tu.tenant_id
+                      AND ($2::uuid[] IS NULL OR m.project_id = ANY($2))), '[]') AS projects,
          ${canSql('tu.id', 'projects:read-all')} AS "seesAllProjects",
          a.active, a.in_progress AS "inProgress", a.completed, a.total
     FROM tenant_users tu
@@ -33,18 +35,21 @@ export class CollaboratorsService {
   constructor(
     private readonly dataSource: DataSource,
     private readonly audit: AuditService,
+    private readonly access: AccessService,
   ) {}
 
   /** Sin permiso para ver la ficha se omite el teléfono. */
-  async list(tenantId: string, withContact: boolean) {
+  async list(tenantId: string, withContact: boolean, viewer: AuthUser) {
     const rows: { phone: string | null }[] = await this.dataSource.query(
       `${SELECT} ORDER BY lower(u.first_name), lower(u.last_name)`,
-      [tenantId],
+      [tenantId, await this.access.visibleProjects(viewer)],
     );
     return withContact ? rows : rows.map((row) => ({ ...row, phone: null }));
   }
 
   async update(tenantId: string, userId: string, dto: UpdateCollaboratorDto, actor: AuthUser, ip: string | null) {
+    // Solo agrega y quita los proyectos que alcanza quien edita; los demás quedan como estaban.
+    const reach = await this.access.visibleProjects(actor);
     await this.dataSource.transaction(async (tx) => {
       const [member] = await tx.query(
         `SELECT 1 FROM tenant_users WHERE tenant_id = $1 AND user_id = $2 FOR UPDATE`,
@@ -59,18 +64,19 @@ export class CollaboratorsService {
       );
       if (dto.projectIds) {
         await tx.query(
-          `DELETE FROM project_members m WHERE m.tenant_id = $1 AND m.user_id = $2
+          `DELETE FROM project_members m WHERE m.tenant_id = $1 AND m.user_id = $2 AND ($3::uuid[] IS NULL OR m.project_id = ANY($3))
               AND NOT EXISTS (SELECT 1 FROM project_team t
                                WHERE t.project_id = m.project_id AND t.user_id = m.user_id AND t.active)`,
-          [tenantId, userId],
+          [tenantId, userId, reach],
         );
         // Solo proyectos vigentes de la misma empresa; lo demás se ignora.
         await tx.query(
           `INSERT INTO project_members (project_id, user_id, tenant_id)
            SELECT id, $2, tenant_id FROM projects
             WHERE tenant_id = $1 AND id = ANY($3::uuid[]) AND archived_at IS NULL
+              AND ($4::uuid[] IS NULL OR id = ANY($4))
            ON CONFLICT (project_id, user_id) DO NOTHING`,
-          [tenantId, userId, dto.projectIds],
+          [tenantId, userId, dto.projectIds, reach],
         );
       }
       await this.audit.log(
@@ -78,7 +84,7 @@ export class CollaboratorsService {
         tx,
       );
     });
-    const [row] = await this.dataSource.query(`${SELECT} AND u.id = $2`, [tenantId, userId]);
+    const [row] = await this.dataSource.query(`${SELECT} AND u.id = $3`, [tenantId, reach, userId]);
     return row;
   }
 }

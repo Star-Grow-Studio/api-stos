@@ -26,6 +26,9 @@ export class CreateGroupDto {
   @IsOptional() @IsArray() @ArrayMaxSize(100) @IsUUID('all', { each: true }) assignableGroupIds?: string[];
   /** Recibe a quienes se invitan desde un proyecto. Solo hay uno por empresa. */
   @IsOptional() @IsBoolean() isDefault?: boolean;
+  /** Sus permisos valen en todos los proyectos; si no, en los de `projectIds` y en los asignados a cada persona. */
+  @IsOptional() @IsBoolean() allProjects?: boolean;
+  @IsOptional() @IsArray() @ArrayMaxSize(500) @ArrayUnique() @IsUUID('all', { each: true }) projectIds?: string[];
 }
 
 export class UpdateGroupDto extends PartialType(CreateGroupDto) {}

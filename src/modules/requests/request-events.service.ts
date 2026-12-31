@@ -1,5 +1,5 @@
 import { Injectable, MessageEvent, OnModuleDestroy } from '@nestjs/common';
-import { EMPTY, Observable, Subject, auditTime, filter, interval, map, merge, startWith, takeUntil, timer } from 'rxjs';
+import { EMPTY, Observable, Subject, auditTime, concatMap, filter, interval, map, merge, mergeMap, startWith, takeUntil, timer } from 'rxjs';
 
 export interface RequestEvent {
   tenantId: string;
@@ -23,12 +23,13 @@ export class RequestEvents implements OnModuleDestroy {
     this.events.next(event);
   }
 
-  /** `userId` limita a sus solicitudes; `null` = todas las del tenant. */
-  watch(tenantId: string, userId: string | null): Observable<MessageEvent> {
+  /** `canSee` decide qué solicitudes del tenant alcanza quien escucha. */
+  watch(tenantId: string, canSee: (event: RequestEvent) => Promise<boolean>): Observable<MessageEvent> {
     return this.live(
       this.events.pipe(
-        filter((e) => e.tenantId === tenantId && (userId === null || e.userIds.includes(userId))),
-        map((e) => ({ type: 'updated', requestId: e.requestId })),
+        filter((e) => e.tenantId === tenantId),
+        concatMap(async (e) => ((await canSee(e)) ? [{ type: 'updated', requestId: e.requestId }] : [])),
+        mergeMap((updates) => updates),
       ),
     );
   }

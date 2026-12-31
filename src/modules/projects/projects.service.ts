@@ -23,15 +23,15 @@ export class ProjectsService {
   ) {}
 
   async list(user: AuthUser, query: ListProjectsDto): Promise<Page<ProjectView>> {
-    return this.repository.list(tenantOf(user), query, await this.access.memberFilter(user));
+    return this.repository.list(tenantOf(user), query, await this.access.visible(user));
   }
 
   async summary(user: AuthUser): Promise<ProjectsSummary> {
-    return this.repository.summary(tenantOf(user), await this.access.memberFilter(user));
+    return this.repository.summary(tenantOf(user), await this.access.visible(user));
   }
 
   async facets(user: AuthUser): Promise<ProjectsFacets> {
-    return this.repository.facets(tenantOf(user), await this.access.memberFilter(user));
+    return this.repository.facets(tenantOf(user), await this.access.visible(user));
   }
 
   /** Incluye `canManage`: si este usuario puede editar el proyecto y sus fotos y áreas. */
@@ -62,6 +62,7 @@ export class ProjectsService {
       description: dto.description ?? null,
     };
 
+    const limited = (await this.access.visible(actor)) !== null;
     try {
       const id = await this.dataSource.transaction(async (tx) => {
         const tenant = await this.repository.lockTenantWithPlanLimit(tx, tenantId);
@@ -73,6 +74,8 @@ export class ProjectsService {
         }
 
         const projectId = await this.repository.insert(tx, tenantId, fields);
+        // Quien no alcanza todos los proyectos conserva el que acaba de crear.
+        if (limited) await this.repository.addMember(tx, tenantId, projectId, actor.userId);
         await this.audit.log(
           {
             action: 'project.created',
@@ -134,7 +137,8 @@ export class ProjectsService {
   }
 
   /** "Eliminar" = archivar: el proyecto deja de listarse pero conserva su historial. */
-  archive(tenantId: string, id: string, actor: AuthUser, ip: string | null) {
+  async archive(tenantId: string, id: string, actor: AuthUser, ip: string | null) {
+    await this.access.assertArchivable(actor, id);
     return this.dataSource.transaction(async (tx) => {
       if (!(await this.repository.lockById(tx, tenantId, id))) {
         throw new NotFoundException('Proyecto no encontrado');

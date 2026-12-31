@@ -1,6 +1,8 @@
-import { Injectable } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { ForbiddenException, Injectable } from '@nestjs/common';
+import { DataSource, EntityManager } from 'typeorm';
 import { AuthUser } from '../../common/auth/auth-user';
+import { tenantOf } from '../../common/auth/tenant-of';
+import { gives, includes, reachOf, union, type Grants, type Reach } from './project-reach';
 
 export interface EffectiveAccess {
   permissions: string[]; // grupos ∩ plan (los :access solo si el plan incluye el módulo)
@@ -30,6 +32,49 @@ export class AccessService {
     if (this.cache.size > 10_000) this.cache.clear(); // tope simple; con Redis ya no hace falta
     this.cache.set(key, { value, expiresAt: Date.now() + this.TTL_MS });
     return value;
+  }
+
+  // ---- Alcance por proyecto. Sin caché: cambia también al asignar un proyecto. ----
+  async grants(user: AuthUser, db: Pick<EntityManager, 'query'> = this.dataSource): Promise<Grants> {
+    const [row] = await db.query(
+      `SELECT coalesce((SELECT json_agg(json_build_object(
+                  'isAdmin', g.is_admin, 'allProjects', g.all_projects, 'permissions', g.permissions,
+                  'projectIds', ARRAY(SELECT x.project_id FROM permission_group_projects x WHERE x.group_id = g.id)))
+                  FROM permission_group_members m JOIN permission_groups g ON g.id = m.group_id
+                 WHERE m.tenant_user_id = tu.id), '[]') AS groups,
+              ARRAY(SELECT pm.project_id FROM project_members pm
+                     WHERE pm.tenant_id = tu.tenant_id AND pm.user_id = tu.user_id) AS assigned
+         FROM tenant_users tu
+        WHERE tu.tenant_id = $1 AND tu.user_id = $2 AND tu.status = 'active'`,
+      [tenantOf(user), user.userId],
+    );
+    return row ?? { groups: [], assigned: [] };
+  }
+
+  /** Proyectos en los que tiene el permiso. */
+  async reach(user: AuthUser, code: string): Promise<Reach> {
+    return reachOf(await this.grants(user), (group) => gives(group, code));
+  }
+
+  /** Proyectos que puede consultar: también aquellos en los que tiene trabajo. */
+  async visibleProjects(user: AuthUser): Promise<Reach> {
+    const reach = await this.reach(user, 'projects:read');
+    if (reach === null) return null;
+    const own: { id: string }[] = await this.dataSource.query(
+      `SELECT DISTINCT project_id AS id FROM assignments
+        WHERE tenant_id = $1 AND assignee_id = $2 AND status <> 'cancelled'`,
+      [tenantOf(user), user.userId],
+    );
+    return union(reach, own.map(({ id }) => id));
+  }
+
+  async assertCanOn(user: AuthUser, code: string, projectId: string): Promise<void> {
+    if (!includes(await this.reach(user, code), projectId)) {
+      throw new ForbiddenException({
+        message: 'Tu grupo no te permite hacer esto en este proyecto',
+        code: 'PROJECT_OUT_OF_REACH',
+      });
+    }
   }
 
   // ---- Invalidación: llamar cuando cambie un grupo, un plan, un estado, etc. ----

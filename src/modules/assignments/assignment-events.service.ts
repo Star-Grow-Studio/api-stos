@@ -20,11 +20,9 @@ export class AssignmentEvents implements OnModuleDestroy {
     this.events.next(event);
   }
 
-  /** `userId` limita a sus asignaciones; `null` = todas las del tenant. */
-  watch(tenantId: string, userId: string | null): Observable<AssignmentEvent> {
-    return this.events.pipe(
-      filter((e) => e.tenantId === tenantId && (userId === null || e.assigneeId === userId)),
-    );
+  /** Todas las del tenant: quien las muestra decide cuáles puede ver el usuario. */
+  watch(tenantId: string): Observable<AssignmentEvent> {
+    return this.events.pipe(filter((e) => e.tenantId === tenantId));
   }
 
   onModuleDestroy(): void {

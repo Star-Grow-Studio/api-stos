@@ -3,6 +3,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { DataSource, EntityManager } from 'typeorm';
 import type { AuthUser } from '../../common/auth/auth-user';
 import { tenantOf } from '../../common/auth/tenant-of';
+import { AccessService } from '../access-control/access.service';
 import { AuditService } from '../audit/audit.service';
 import { canExecuteSql } from './assignable';
 import { AssignmentsService, type AssignmentView } from './assignments.service';
@@ -50,7 +51,7 @@ const SELECT = `
     JOIN projects p ON p.id = r.project_id AND p.archived_at IS NULL
     JOIN users u ON u.id = r.assignee_id
     LEFT JOIN areas a ON a.id = r.area_id
-   WHERE r.tenant_id = $1`;
+   WHERE r.tenant_id = $1 AND ($2::uuid[] IS NULL OR r.project_id = ANY($2))`;
 
 /** Programaciones que generan una asignación el día que les corresponde. */
 @Injectable()
@@ -61,14 +62,22 @@ export class RecurrentTasksService implements OnApplicationBootstrap {
     private readonly dataSource: DataSource,
     private readonly assignments: AssignmentsService,
     private readonly audit: AuditService,
+    private readonly access: AccessService,
   ) {}
 
-  list(user: AuthUser): Promise<RecurrentTaskView[]> {
-    return this.dataSource.query(`${SELECT} ORDER BY r.created_at DESC LIMIT 200`, [tenantOf(user)]);
+  async list(user: AuthUser): Promise<RecurrentTaskView[]> {
+    return this.dataSource.query(`${SELECT} ORDER BY r.created_at DESC LIMIT 200`, [
+      tenantOf(user),
+      await this.access.reach(user, 'assignments:create'),
+    ]);
   }
 
   async get(user: AuthUser, id: string): Promise<RecurrentTaskView> {
-    const [row] = await this.dataSource.query(`${SELECT} AND r.id = $2`, [tenantOf(user), id]);
+    const [row] = await this.dataSource.query(`${SELECT} AND r.id = $3`, [
+      tenantOf(user),
+      await this.access.reach(user, 'assignments:create'),
+      id,
+    ]);
     if (!row) throw new NotFoundException('Tarea programada no encontrada');
     return row;
   }
@@ -249,6 +258,7 @@ export class RecurrentTasksService implements OnApplicationBootstrap {
       [dto.projectId, tenantId],
     );
     if (!project) throw new BadRequestException('El proyecto no existe');
+    await this.access.assertCanOn(user, 'assignments:create', dto.projectId);
     if (project.latitude === null) {
       throw new BadRequestException('Define la ubicación del proyecto antes de programar trabajo');
     }

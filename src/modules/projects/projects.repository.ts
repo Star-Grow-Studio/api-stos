@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { escapeLike, WhereBuilder } from '../../common/db-utils';
+import type { Reach } from '../access-control/project-reach';
 import {
   ATTENTION_STATUSES,
   PROJECT_SORT_COLUMNS,
@@ -43,31 +44,28 @@ const VIEW_COLUMNS = `p.id, p.code, p.name, p.client, p.owner, p.owner_email AS 
 
 type Db = DataSource | EntityManager;
 
-/** Condición SQL: el usuario tiene acceso asignado al proyecto `p` o trabajo en él. */
-const assignedTo = (param: string) =>
-  `(EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = ${param})
-    OR EXISTS (SELECT 1 FROM assignments a WHERE a.project_id = p.id AND a.assignee_id = ${param}
-                AND a.status <> 'cancelled'))`;
+/** Condición SQL: el proyecto `p` está entre los que alcanza quien consulta. */
+const withinReach = (param: string) => `p.id = ANY(${param}::uuid[])`;
 
 /**
  * Acceso a datos de proyectos. Solo SQL parametrizado; no contiene reglas de negocio.
  * Toda consulta filtra por `tenant_id` y excluye archivados.
- * `memberId` limita además a los proyectos asignados a ese usuario (`null` = todos).
+ * `reach` limita además a los proyectos que alcanza quien consulta (`null` = todos).
  */
 @Injectable()
 export class ProjectsRepository {
   constructor(private readonly dataSource: DataSource) {}
 
-  async list(tenantId: string, query: ListProjectsDto, memberId: string | null): Promise<Page<ProjectView>> {
+  async list(tenantId: string, query: ListProjectsDto, reach: Reach): Promise<Page<ProjectView>> {
     const filters = new WhereBuilder();
-    this.addFilters(filters, tenantId, query, memberId);
+    this.addFilters(filters, tenantId, query, reach);
     const [{ total }] = await this.dataSource.query(
       `SELECT count(*)::int AS total FROM projects p ${filters.sql}`,
       filters.params,
     );
 
     const where = new WhereBuilder();
-    this.addFilters(where, tenantId, query, memberId);
+    this.addFilters(where, tenantId, query, reach);
     const limit = where.push(query.limit);
     const offset = where.push(query.offset);
     const direction = query.sortDir === 'asc' ? 'ASC' : 'DESC';
@@ -127,6 +125,13 @@ export class ProjectsRepository {
     return row.id as string;
   }
 
+  async addMember(tx: EntityManager, tenantId: string, id: string, userId: string): Promise<void> {
+    await tx.query(
+      `INSERT INTO project_members (project_id, user_id, tenant_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+      [id, userId, tenantId],
+    );
+  }
+
   async update(tx: EntityManager, tenantId: string, id: string, changes: ProjectChanges): Promise<void> {
     const assignments: string[] = [];
     const values: unknown[] = [];
@@ -155,14 +160,14 @@ export class ProjectsRepository {
     return rows[0].archivedAt;
   }
 
-  async summary(tenantId: string, memberId: string | null): Promise<ProjectsSummary> {
+  async summary(tenantId: string, reach: Reach): Promise<ProjectsSummary> {
     const rows: { status: ProjectStatus; count: number }[] = await this.dataSource.query(
       `SELECT status, count(*)::int AS count
          FROM projects p
         WHERE tenant_id = $1 AND archived_at IS NULL
-          AND ($2::uuid IS NULL OR ${assignedTo('$2')})
+          AND ($2::uuid[] IS NULL OR ${withinReach('$2')})
         GROUP BY status`,
-      [tenantId, memberId],
+      [tenantId, reach],
     );
     const byStatus = Object.fromEntries(PROJECT_STATUSES.map((s) => [s, 0])) as ProjectsSummary['byStatus'];
     for (const row of rows) byStatus[row.status] = row.count;
@@ -178,16 +183,16 @@ export class ProjectsRepository {
     };
   }
 
-  async facets(tenantId: string, memberId: string | null): Promise<ProjectsFacets> {
+  async facets(tenantId: string, reach: Reach): Promise<ProjectsFacets> {
     const [clients, owners]: { value: string }[][] = await Promise.all(
       (['client', 'owner'] as const).map((column) =>
         this.dataSource.query(
           `SELECT DISTINCT ${column} AS value
              FROM projects p
             WHERE tenant_id = $1 AND archived_at IS NULL
-              AND ($2::uuid IS NULL OR ${assignedTo('$2')})
+              AND ($2::uuid[] IS NULL OR ${withinReach('$2')})
             ORDER BY ${column}`,
-          [tenantId, memberId],
+          [tenantId, reach],
         ),
       ),
     );
@@ -217,9 +222,9 @@ export class ProjectsRepository {
     return tenant ?? null;
   }
 
-  private addFilters(where: WhereBuilder, tenantId: string, query: ListProjectsDto, memberId: string | null): void {
+  private addFilters(where: WhereBuilder, tenantId: string, query: ListProjectsDto, reach: Reach): void {
     where.add((p) => `(p.tenant_id = ${p} AND p.archived_at IS NULL)`, tenantId);
-    if (memberId) where.add(assignedTo, memberId);
+    if (reach) where.add(withinReach, reach);
     if (query.status) where.add((p) => `p.status = ${p}`, query.status);
     if (query.client?.trim()) where.add((p) => `lower(p.client) = lower(${p})`, query.client.trim());
     if (query.owner?.trim()) where.add((p) => `lower(p.owner) = lower(${p})`, query.owner.trim());

@@ -10,7 +10,7 @@ export const ProjectsModule = defineModule({
     { code: 'projects:portfolio', type: 'action', name: 'Abrir la pantalla Proyectos' },
     // Lo necesita también quien solo llega al proyecto desde una asignación o una novedad.
     { code: 'projects:read', type: 'action', name: 'Consultar los datos de un proyecto' },
-    // Sin este permiso solo se ven los proyectos asignados (responsable y colaborador).
+    // No se marca: lo tiene el grupo que consulta proyectos y los alcanza todos.
     { code: 'projects:read-all', type: 'action', name: 'Ver todos los proyectos' },
     { code: 'projects:create', type: 'action', name: 'Crear proyectos' },
     { code: 'projects:update', type: 'action', name: 'Editar proyectos' },

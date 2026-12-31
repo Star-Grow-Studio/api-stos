@@ -1,4 +1,3 @@
-import { canSql } from '../access-control/groups.sql';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { filter, mergeMap } from 'rxjs';
@@ -158,8 +157,8 @@ export class PublicRequestsService {
       const rows: { id: string }[] = await this.dataSource.query(
         `SELECT tu.user_id AS id FROM tenant_users tu
           WHERE tu.tenant_id = $1 AND tu.status = 'active'
-            AND (${canSql('tu.id', 'requests:manage')} OR tu.user_id = ANY($2::uuid[]))`,
-        [tenantId, responsible.filter(Boolean)],
+            AND (tenant_member_can_on(tu.id, 'requests:manage', (SELECT project_id FROM requests WHERE id = $3)) OR tu.user_id = ANY($2::uuid[]))`,
+        [tenantId, responsible.filter(Boolean), id],
       );
       const message = {
         category: 'requests' as const,
@@ -232,7 +231,7 @@ export class PublicRequestsService {
     );
     if (!request) throw new NotFoundException('No encontramos una solicitud con ese código');
     // El vínculo se comprueba en cada aviso: la asignación puede crearse con la página ya abierta.
-    const progress = this.assignmentEvents.watch(request.tenantId, null).pipe(
+    const progress = this.assignmentEvents.watch(request.tenantId).pipe(
       mergeMap((event) => this.isWorkOf(request.id, event.assignmentId)),
       filter(Boolean),
     );

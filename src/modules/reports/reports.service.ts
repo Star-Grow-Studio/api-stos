@@ -1,9 +1,11 @@
-import { BadRequestException, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, type OnModuleInit } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 
 import type { AuthUser } from '../../common/auth/auth-user';
 import { tenantOf } from '../../common/auth/tenant-of';
 import { AccessService } from '../access-control/access.service';
+import { visibleReportsSql } from '../access-control/groups.sql';
+import { gives, includes, reachOf } from '../access-control/project-reach';
 import { AuditService } from '../audit/audit.service';
 import { FilesService } from '../files/files.service';
 import { loadReportOptions, type ReportType } from '../settings/report-options';
@@ -73,6 +75,7 @@ export class ReportsService implements OnModuleInit {
     if (dto.periodStart > dto.periodEnd) {
       throw new BadRequestException('La fecha de inicio no puede ser posterior a la fecha de fin');
     }
+    await this.assertCanExport(user, dto.projectId ?? null);
     let projectName = 'Consolidado de proyectos';
     if (dto.projectId) {
       const [project] = await this.dataSource.query(
@@ -125,7 +128,7 @@ export class ReportsService implements OnModuleInit {
   }
 
   async remove(user: AuthUser, id: string, ip: string | null): Promise<void> {
-    await this.find(user, id);
+    await this.assertCanExport(user, (await this.find(user, id)).projectId);
     await this.dataSource.query(`DELETE FROM reports WHERE id = $1`, [id]);
     await this.audit.log(this.entry('report.deleted', user, id, ip));
   }
@@ -176,14 +179,22 @@ export class ReportsService implements OnModuleInit {
     return renderPdf(data, heading, photo);
   }
 
-  private async query(user: AuthUser, id?: string): Promise<ReportRow[]> {
-    const permissions = (await this.access.getAccess(user))?.permissions ?? [];
-    const params: unknown[] = [tenantOf(user)];
-    let where = '';
-    if (!permissions.includes('reports:export')) {
-      where += ` AND r.status = 'ready' AND EXISTS (SELECT 1 FROM project_members m
-                   WHERE m.project_id = r.project_id AND m.user_id = $${params.push(user.userId)})`;
+  /** El consolidado reúne todos los proyectos: es de quien los alcanza todos. */
+  private async assertCanExport(user: AuthUser, projectId: string | null): Promise<void> {
+    if (!includes(await this.access.reach(user, 'reports:export'), projectId)) {
+      throw new ForbiddenException(
+        projectId
+          ? 'Tu grupo no te permite gestionar informes de este proyecto'
+          : 'El consolidado incluye todos los proyectos. Elige uno de los tuyos.',
+      );
     }
+  }
+
+  private async query(user: AuthUser, id?: string): Promise<ReportRow[]> {
+    const grants = await this.access.grants(user);
+    const reach = (code: string) => reachOf(grants, (g) => gives(g, code));
+    const params: unknown[] = [tenantOf(user), reach('reports:export'), reach('reports:read')];
+    let where = ` AND ${visibleReportsSql('$2', '$3')}`;
     if (id) where += ` AND r.id = $${params.push(id)}`;
     return this.dataSource.query(`${SELECT}${where} ORDER BY r.created_at DESC LIMIT 200`, params);
   }

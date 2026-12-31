@@ -21,6 +21,11 @@ export const invitationGroupNamesSql = (invitation: string) => `(
     FROM invitation_groups ig JOIN permission_groups g ON g.id = ig.group_id
    WHERE ig.invitation_id = ${invitation})`;
 
+/** Quien exporta ve todos los de sus proyectos; quien consulta, los que están listos. Sobre el alias `r`. */
+export const visibleReportsSql = (exports: string, reads: string) => `(
+  ${exports}::uuid[] IS NULL OR r.project_id = ANY(${exports}::uuid[])
+  OR (r.status = 'ready' AND (${reads}::uuid[] IS NULL OR r.project_id = ANY(${reads}::uuid[]))))`;
+
 /** `code` es un literal del catálogo, nunca un dato del usuario. */
 export const canSql = (member: string, code: string) => `EXISTS (
   SELECT 1 FROM tenant_member_permissions(${member}) mp JOIN permissions p ON p.id = mp.permission_id
