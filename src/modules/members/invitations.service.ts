@@ -35,6 +35,10 @@ interface PendingInvitation {
   tenantName: string; groupNames: string; userExists: boolean; expiresAt: Date;
 }
 
+/** Nombre sin mayúsculas, tildes ni espacios de más, para reconocer a la misma persona. */
+const sameName = (sql: string) =>
+  `translate(regexp_replace(lower(trim(${sql})), '\\s+', ' ', 'g'), 'áéíóúü', 'aeiouu')`;
+
 @Injectable()
 export class InvitationsService {
   private readonly logger = new Logger(InvitationsService.name);
@@ -491,11 +495,40 @@ export class InvitationsService {
       [inv.tenantId, userId, inv.groupIds],
     );
     await tx.query(`UPDATE invitations SET accepted_at = now(), accepted_by = $2 WHERE id = $1`, [inv.id, userId]);
+    const linkedTeamMembers = await this.linkTeamNames(tx, inv, userId);
     await this.joinProjects(tx, inv, userId);
     await this.audit.log({
       action: 'invitation.accepted', actorId: userId, tenantId: inv.tenantId,
       entityType: 'invitation', entityId: inv.id, ip,
+      ...(linkedTeamMembers.length && { metadata: { linkedTeamMembers } }),
     }, tx);
+  }
+
+  /**
+   * Quien ya estaba en el equipo solo como nombre conserva ese puesto, con sus actividades. Se une
+   * únicamente si no hay duda: nombre y apellido iguales, uno solo con ese nombre en el proyecto y
+   * nadie más con esa cuenta en la empresa. Si la hay, entra aparte y se resuelve a mano.
+   */
+  private async linkTeamNames(tx: EntityManager, inv: PendingInvitation, userId: string): Promise<string[]> {
+    const [rows]: [{ id: string }[], number] = await tx.query(
+      `WITH me AS (
+         SELECT ${sameName(`concat(u.first_name, ' ', u.last_name)`)} AS name FROM users u
+          WHERE u.id = $2 AND trim(u.first_name) <> '' AND trim(u.last_name) <> ''
+       ), target AS (
+         SELECT (array_agg(m.id))[1] AS id
+           FROM me JOIN project_team m ON ${sameName('m.name')} = me.name AND m.user_id IS NULL
+           JOIN project_invitations pi ON pi.project_id = m.project_id AND pi.invitation_id = $1
+           JOIN projects p ON p.id = m.project_id AND p.archived_at IS NULL
+          WHERE NOT EXISTS (SELECT 1 FROM project_team t WHERE t.project_id = m.project_id AND t.user_id = $2)
+            AND NOT EXISTS (SELECT 1 FROM tenant_users tu JOIN users o ON o.id = tu.user_id
+                             WHERE tu.tenant_id = $3 AND o.id <> $2
+                               AND ${sameName(`concat(o.first_name, ' ', o.last_name)`)} = me.name)
+          GROUP BY m.project_id HAVING count(*) = 1
+       )
+       UPDATE project_team SET user_id = $2 WHERE id IN (SELECT id FROM target) RETURNING id`,
+      [inv.id, userId, inv.tenantId],
+    );
+    return rows.map(({ id }) => id);
   }
 
   /** Al aceptar entra al equipo de cada proyecto, puede verlo y queda anotado en su actividad. */
