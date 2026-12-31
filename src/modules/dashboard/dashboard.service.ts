@@ -1,4 +1,4 @@
-import { canSql, visibleReportsSql } from '../access-control/groups.sql';
+import { visibleReportsSql } from '../access-control/groups.sql';
 import { gives, reachOf, type Reach } from '../access-control/project-reach';
 import { TAKEN_AT } from '../files/files.types';
 import { BadRequestException, Injectable } from '@nestjs/common';
@@ -135,6 +135,9 @@ export class DashboardService {
       runningAssignments: null as number | null,
       completedAssignments: null as number | null,
       overdueAssignments: null as number | null,
+      /** De las vencidas, las que nadie ha iniciado. */
+      overduePending: null as number | null,
+      standByAssignments: null as number | null,
       activeCollaborators: null as number | null,
       pendingEvidence: null as number | null,
       openRequests: null as number | null,
@@ -161,6 +164,8 @@ export class DashboardService {
                 count(*) FILTER (WHERE a.status = 'completed'
                   AND ${localDay('a.completed_at')} BETWEEN ${add(from)} AND ${add(to)})::int AS completed,
                 count(*) FILTER (WHERE a.status IN ('pending', 'in_progress') AND a.due_date < ${TODAY_SQL})::int AS overdue,
+                count(*) FILTER (WHERE a.status = 'pending' AND a.due_date < ${TODAY_SQL})::int AS "overduePending",
+                count(*) FILTER (WHERE a.status = 'stand_by')::int AS "standBy",
                 count(*) FILTER (WHERE a.status <> 'cancelled'
                   AND EXISTS (SELECT 1 FROM files f WHERE f.entity_type = 'assignment' AND f.entity_id = a.id
                                  AND f.collection = 'evidences'
@@ -174,6 +179,8 @@ export class DashboardService {
       summary.runningAssignments = row.running;
       summary.completedAssignments = row.completed;
       summary.overdueAssignments = row.overdue;
+      summary.overduePending = row.overduePending;
+      summary.standByAssignments = row.standBy;
       if (scope.evidenceReview) summary.pendingEvidence = row.toReview;
     }
 
@@ -181,8 +188,7 @@ export class DashboardService {
       const [row] = await this.dataSource.query(
         `SELECT count(*)::int AS n FROM tenant_users tu
            JOIN users u ON u.id = tu.user_id AND u.status = 'active'
-          WHERE tu.tenant_id = $1 AND tu.status = 'active'
-            AND ${canExecuteSql('tu')} AND NOT ${canSql('tu.id', 'assignments:read-all')}`,
+          WHERE tu.tenant_id = $1 AND tu.status = 'active'`,
         [scope.tenantId],
       );
       summary.activeCollaborators = row.n;

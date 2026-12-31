@@ -65,7 +65,11 @@ describe('Panel (e2e)', () => {
   it('cada rol recibe solo lo suyo', async () => {
     const admin = await panel('admin');
     expect(admin.scope).toBe('tenant');
-    expect(admin.summary.activeCollaborators).toBeGreaterThan(0);
+    const [{ n }] = await db.query(
+      `SELECT count(*)::int AS n FROM tenant_users tu JOIN users u ON u.id = tu.user_id AND u.status = 'active'
+        WHERE tu.status = 'active' AND tu.tenant_id = (SELECT id FROM tenants WHERE slug = 'demo')`,
+    );
+    expect(admin.summary.activeCollaborators).toBe(n);
     expect(admin.analytics.productivity.points).toHaveLength(8);
     expect(admin.analytics.compliance).toMatchObject({
       onTime: expect.any(Number),
@@ -132,6 +136,7 @@ describe('Panel (e2e)', () => {
     const all = await panel('admin', query);
     expect(all.summary).toMatchObject({
       pendingAssignments: 1, runningAssignments: 1, completedAssignments: 1, overdueAssignments: 1,
+      overduePending: 1, standByAssignments: 0,
     });
     expect(all.analytics.recentAssignments).toHaveLength(3);
     expect(all.analytics.recentAssignments).toContainEqual(

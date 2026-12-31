@@ -99,6 +99,7 @@ describe('Colaboradores y evidencias (e2e)', () => {
       .send({ jobTitle: 'Instalador', specialty: 'Eléctrica', projectIds: [projectId] }).expect(200);
     expect(updated.body).toMatchObject({ jobTitle: 'Instalador', specialty: 'Eléctrica' });
     expect(updated.body.projects.map((p: { id: string }) => p.id)).toEqual([projectId]);
+    expect(updated.body.workProjects.map((p: { id: string }) => p.id)).toContain(projectId);
     expect(updated.body.inProgress).toBeGreaterThan(0);
 
     const list = await http.get('/api/collaborators').set(as(admin)).expect(200);

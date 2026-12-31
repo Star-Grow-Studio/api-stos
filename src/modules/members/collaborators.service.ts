@@ -17,16 +17,25 @@ const SELECT = `
                      LEFT JOIN project_team pt ON pt.project_id = m.project_id AND pt.user_id = m.user_id AND pt.active
                     WHERE m.user_id = u.id AND m.tenant_id = tu.tenant_id
                       AND ($2::uuid[] IS NULL OR m.project_id = ANY($2))), '[]') AS projects,
+         -- Tener trabajo en un proyecto también lo deja ver.
+         coalesce((SELECT json_agg(json_build_object('id', p.id, 'name', p.name, 'code', p.code) ORDER BY p.name)
+                     FROM projects p
+                    WHERE p.tenant_id = tu.tenant_id AND p.archived_at IS NULL
+                      AND ($2::uuid[] IS NULL OR p.id = ANY($2))
+                      AND EXISTS (SELECT 1 FROM assignments w WHERE w.tenant_id = tu.tenant_id AND w.project_id = p.id
+                                     AND w.assignee_id = u.id AND w.status <> 'cancelled')), '[]') AS "workProjects",
          ${canSql('tu.id', 'projects:read-all')} AS "seesAllProjects",
          a.active, a.in_progress AS "inProgress", a.completed, a.total
     FROM tenant_users tu
     JOIN users u ON u.id = tu.user_id
     CROSS JOIN LATERAL (
-         SELECT count(*) FILTER (WHERE status IN ('pending', 'in_progress'))::int AS active,
-                count(*) FILTER (WHERE status = 'in_progress')::int AS in_progress,
-                count(*) FILTER (WHERE status = 'completed')::int AS completed,
-                count(*) FILTER (WHERE status <> 'cancelled')::int AS total
-           FROM assignments WHERE tenant_id = tu.tenant_id AND assignee_id = u.id) a
+         SELECT count(*) FILTER (WHERE w.status IN ('pending', 'in_progress'))::int AS active,
+                count(*) FILTER (WHERE w.status = 'in_progress')::int AS in_progress,
+                count(*) FILTER (WHERE w.status = 'completed')::int AS completed,
+                count(*) FILTER (WHERE w.status <> 'cancelled')::int AS total
+           FROM assignments w JOIN projects p ON p.id = w.project_id AND p.archived_at IS NULL
+          WHERE w.tenant_id = tu.tenant_id AND w.assignee_id = u.id
+            AND ($2::uuid[] IS NULL OR w.project_id = ANY($2))) a
    WHERE tu.tenant_id = $1`;
 
 /** Ficha operativa de las personas de la empresa: datos de campo, proyectos y carga. */
